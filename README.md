@@ -106,7 +106,7 @@ Honest limits: a checksum published in the same GitHub release protects against 
 ## Building
 
 ```bash
-git clone https://github.com/<your-user>/ferrocut.git
+git clone https://github.com/dernetzwerker/ferrocut.git
 cd ferrocut
 cargo build --release
 # binary: target/release/ferrocut (ferrocut.exe on Windows)
