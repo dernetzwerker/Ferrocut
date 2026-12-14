@@ -1,0 +1,7 @@
+/target
+**/*.rs.bk
+*.part
+.ferrocut-tmp-*
+/bin
+.DS_Store
+Thumbs.db
