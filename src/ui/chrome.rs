@@ -171,7 +171,11 @@ fn mac_buttons(ui: &mut Ui, ctx: &egui::Context, bar: Rect, maximized: bool, foc
         let hit = Rect::from_center_size(c, vec2(18.0, 18.0));
         let resp = ui.interact(hit, Id::unique(("mac-btn", i)), Sense::click());
         let fill = if focused || group_hover {
-            if resp.is_pointer_button_down_on() { Palette::mix(col, Color32::BLACK, 0.2) } else { col }
+            if resp.is_pointer_button_down_on() {
+                Palette::mix(col, Color32::BLACK, 0.2)
+            } else {
+                col
+            }
         } else {
             Color32::from_gray(if ui.visuals().dark_mode { 0x4A } else { 0xCF })
         };
@@ -212,7 +216,11 @@ fn linux_buttons(ui: &mut Ui, ctx: &egui::Context, bar: Rect, maximized: bool, p
         let hover = ui.ctx().animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.12);
         let base = Palette::mix(pal.elevated, pal.hover, 0.4);
         let fill = Palette::mix(base, Palette::mix(pal.hover, pal.text, 0.12), hover);
-        let fill = if resp.is_pointer_button_down_on() { Palette::mix(fill, pal.text, 0.15) } else { fill };
+        let fill = if resp.is_pointer_button_down_on() {
+            Palette::mix(fill, pal.text, 0.15)
+        } else {
+            fill
+        };
         p.circle_filled(c, 12.0, fill);
         glyph(&p, c, btn, maximized, 7.0, Stroke::new(1.5, pal.text));
         if resp.clicked() {
@@ -233,7 +241,11 @@ fn windows_buttons(ui: &mut Ui, ctx: &egui::Context, bar: Rect, maximized: bool,
         if hover > 0.0 {
             p.rect_filled(r, 0.0, Palette::alpha(hover_col, hover));
         }
-        let fg = if close { Palette::mix(pal.text, Color32::WHITE, hover) } else { pal.text };
+        let fg = if close {
+            Palette::mix(pal.text, Color32::WHITE, hover)
+        } else {
+            pal.text
+        };
         glyph(&p, r.center(), btn, maximized, 9.0, Stroke::new(1.0, fg));
         if resp.clicked() {
             command(ctx, btn, maximized);

@@ -200,7 +200,15 @@ impl Fx {
 
     // Paints the window background, the ambient scene and the cursor light. Must run before the
     // panels are shown so they draw on top of it.
-    pub fn paint_background(&mut self, ctx: &egui::Context, painter: &Painter, rect: Rect, pal: &Palette, fx: &Effects, reduce_motion: bool) {
+    pub fn paint_background(
+        &mut self,
+        ctx: &egui::Context,
+        painter: &Painter,
+        rect: Rect,
+        pal: &Palette,
+        fx: &Effects,
+        reduce_motion: bool,
+    ) {
         painter.rect_filled(rect, 0.0, pal.bg);
         let (dt, now, hover, focused, clicked) = ctx.input(|i| {
             (
@@ -363,7 +371,14 @@ impl Fx {
             let head = pos2(d.x, d.y);
             let tail = head - vec2(wind, 1.0) * len;
             let a = alpha * (0.25 + 0.75 * d.z);
-            quad(&mut mesh, tail, head, 0.6 + 0.9 * d.z, Palette::alpha(color, 0.0), Palette::alpha(color, a));
+            quad(
+                &mut mesh,
+                tail,
+                head,
+                0.6 + 0.9 * d.z,
+                Palette::alpha(color, 0.0),
+                Palette::alpha(color, a),
+            );
         }
         painter.add(mesh);
         for s in &mut self.splashes {
@@ -479,10 +494,7 @@ impl Fx {
             for i in 0..cols {
                 let p0 = pos2(rect.left() + (i as f32 - 0.5) * s, rect.top() + (j as f32 - 0.5) * s);
                 // Slow travelling wave keeps the grid alive even without input
-                let wave = vec2(
-                    (p0.y * 0.012 + t * 0.8).sin() * 2.0,
-                    (p0.x * 0.010 + t * 0.6).cos() * 2.0,
-                );
+                let wave = vec2((p0.y * 0.012 + t * 0.8).sin() * 2.0, (p0.x * 0.010 + t * 0.6).cos() * 2.0);
                 let mut p = p0 + wave;
                 let mut light = 0.0f32;
                 if let Some(m) = mouse {
@@ -517,11 +529,25 @@ impl Fx {
                 let k = j * cols + i;
                 if i + 1 < cols {
                     let k2 = k + 1;
-                    quad(&mut mesh, pts[k], pts[k2], (width_at(k) + width_at(k2)) / 2.0, col_at(k), col_at(k2));
+                    quad(
+                        &mut mesh,
+                        pts[k],
+                        pts[k2],
+                        (width_at(k) + width_at(k2)) / 2.0,
+                        col_at(k),
+                        col_at(k2),
+                    );
                 }
                 if j + 1 < rows {
                     let k2 = k + cols;
-                    quad(&mut mesh, pts[k], pts[k2], (width_at(k) + width_at(k2)) / 2.0, col_at(k), col_at(k2));
+                    quad(
+                        &mut mesh,
+                        pts[k],
+                        pts[k2],
+                        (width_at(k) + width_at(k2)) / 2.0,
+                        col_at(k),
+                        col_at(k2),
+                    );
                 }
             }
         }
@@ -550,7 +576,11 @@ impl Fx {
         let extent = local.iter().map(|v| (*v - centroid).length()).fold(0.0, f32::max);
 
         // Most pieces fall nearly level, some tumble at a steep angle
-        let angle = if self.rand() < 0.55 { self.range(-0.12, 0.12) } else { self.range(-0.9, 0.9) };
+        let angle = if self.rand() < 0.55 {
+            self.range(-0.12, 0.12)
+        } else {
+            self.range(-0.9, 0.9)
+        };
         let (sin, cos) = angle.sin_cos();
         let cols = (rect.width() / s).ceil().max(1.0);
         let x = rect.left() + (self.rand() * cols).floor() * s;
@@ -709,9 +739,9 @@ impl Fx {
                     }
                 }
                 // Velocities follow what the constraints did, so a released thread keeps its swing
-                for i in 0..n {
-                    let v = (th.pts[i] - before[i]) / dt;
-                    th.vel[i] = if v.length() > 2500.0 { v.normalized() * 2500.0 } else { v };
+                for ((vel, p), b) in th.vel.iter_mut().zip(&th.pts).zip(&before).take(n) {
+                    let v = (*p - *b) / dt;
+                    *vel = if v.length() > 2500.0 { v.normalized() * 2500.0 } else { v };
                 }
 
                 let (mut min_x, mut max_x, mut min_y, mut max_y) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
@@ -843,7 +873,11 @@ impl Fx {
         let hand = ctx.animate_bool_with_time(Id::unique("fx-cursor-hand"), kind == 1, 0.14);
         let press = ctx.animate_bool_with_time(Id::unique("fx-cursor-press"), down, 0.08);
         let p = ctx.layer_painter(LayerId::new(Order::Debug, Id::unique("fx-cursor")));
-        let halo = if pal.dark { Color32::from_black_alpha(150) } else { Color32::from_white_alpha(190) };
+        let halo = if pal.dark {
+            Color32::from_black_alpha(150)
+        } else {
+            Color32::from_white_alpha(190)
+        };
 
         if kind == 2 {
             // Text: an I-beam in the text color so it stays readable over inputs

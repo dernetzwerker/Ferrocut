@@ -558,7 +558,9 @@ pub struct ToolUpdate {
 }
 
 fn is_numeric_version(v: &str) -> bool {
-    !v.is_empty() && v.split('.').all(|p| !p.is_empty() && p.len() <= 9 && p.bytes().all(|b| b.is_ascii_digit()))
+    !v.is_empty()
+        && v.split('.')
+            .all(|p| !p.is_empty() && p.len() <= 9 && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
 // The leading "9.1" of FFmpeg version strings such as "n9.1-36-g6a9927" or "7.1.1-full_build"
@@ -575,9 +577,7 @@ pub fn version_newer(component: Component, latest: &str, installed: &str) -> boo
     let (latest, installed) = (latest.trim(), installed.trim());
     match component {
         // yt-dlp prints exactly its release tag, e.g. 2026.12.12 (nightlies add a fourth part)
-        Component::YtDlp => {
-            is_numeric_version(latest) && is_numeric_version(installed) && version_key(latest) > version_key(installed)
-        }
+        Component::YtDlp => is_numeric_version(latest) && is_numeric_version(installed) && version_key(latest) > version_key(installed),
         // BtbN rebuilds "latest" daily, so only a new release line (9.1 → 9.2) counts as an update
         Component::Ffmpeg => match ffmpeg_release_line(installed) {
             Some(cur) => is_numeric_version(latest) && version_key(latest) > version_key(cur),
@@ -612,7 +612,7 @@ pub fn check_update(
         (_, Some(v)) => version_newer(component, &plan.label, v),
         (_, None) => false,
     };
-    newer.then(|| ToolUpdate {
+    newer.then_some(ToolUpdate {
         component,
         latest: plan.label,
     })

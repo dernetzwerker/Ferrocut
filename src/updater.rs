@@ -485,7 +485,13 @@ mod tests {
         let hash = "ab".repeat(32);
         let digest = format!("sha256:{}", hash.to_uppercase());
         let a = dl("ferrocut-1.2.0-windows-x64.exe");
-        let rel = api("v1.2.0", &[("ferrocut-1.2.0-linux-x64", &dl("ferrocut-1.2.0-linux-x64"), None), ("ferrocut-1.2.0-windows-x64.exe", &a, Some(&digest))]);
+        let rel = api(
+            "v1.2.0",
+            &[
+                ("ferrocut-1.2.0-linux-x64", &dl("ferrocut-1.2.0-linux-x64"), None),
+                ("ferrocut-1.2.0-windows-x64.exe", &a, Some(&digest)),
+            ],
+        );
         let Ok(Check::Available(r)) = evaluate(rel, "1.1.0", Some("-windows-x64.exe")) else {
             panic!("expected an update")
         };
@@ -511,7 +517,11 @@ mod tests {
     fn rejects_foreign_download_urls() {
         let rel = api(
             "v1.2.0",
-            &[("ferrocut-1.2.0-windows-x64.exe", "https://evil.example/ferrocut.exe", Some(&format!("sha256:{}", "a".repeat(64))))],
+            &[(
+                "ferrocut-1.2.0-windows-x64.exe",
+                "https://evil.example/ferrocut.exe",
+                Some(&format!("sha256:{}", "a".repeat(64))),
+            )],
         );
         let Ok(Check::Available(r)) = evaluate(rel, "1.1.0", Some("-windows-x64.exe")) else {
             panic!("expected an update")
@@ -524,7 +534,11 @@ mod tests {
         let rel = api(
             "1.2.0",
             &[
-                ("ferrocut-1.2.0-windows-x64.exe", &dl("ferrocut-1.2.0-windows-x64.exe"), Some("sha1:abc")),
+                (
+                    "ferrocut-1.2.0-windows-x64.exe",
+                    &dl("ferrocut-1.2.0-windows-x64.exe"),
+                    Some("sha1:abc"),
+                ),
                 ("SHA256SUMS", &dl("SHA256SUMS"), None),
             ],
         );
@@ -538,7 +552,10 @@ mod tests {
 
     #[test]
     fn no_build_for_platform_still_reports_release() {
-        let rel = api("v1.2.0", &[("ferrocut-1.2.0-windows-x64.exe", &dl("ferrocut-1.2.0-windows-x64.exe"), None)]);
+        let rel = api(
+            "v1.2.0",
+            &[("ferrocut-1.2.0-windows-x64.exe", &dl("ferrocut-1.2.0-windows-x64.exe"), None)],
+        );
         let Ok(Check::Available(r)) = evaluate(rel, "1.1.0", None) else {
             panic!("expected an update")
         };
@@ -548,13 +565,19 @@ mod tests {
     #[test]
     fn unversioned_release_is_not_an_error() {
         // The repository's first release used the tag "release" and a plain "ferrocut.exe"
-        let rel = api("release", &[("ferrocut.exe", &dl("ferrocut.exe"), Some(&format!("sha256:{}", "c".repeat(64))))]);
+        let rel = api(
+            "release",
+            &[("ferrocut.exe", &dl("ferrocut.exe"), Some(&format!("sha256:{}", "c".repeat(64))))],
+        );
         assert_eq!(evaluate(rel, "1.2.0", Some("-windows-x64.exe")), Ok(Check::UpToDate));
     }
 
     #[test]
     fn version_from_title_and_plain_exe_name() {
-        let mut rel = api("release", &[("ferrocut.exe", &dl("ferrocut.exe"), Some(&format!("sha256:{}", "c".repeat(64))))]);
+        let mut rel = api(
+            "release",
+            &[("ferrocut.exe", &dl("ferrocut.exe"), Some(&format!("sha256:{}", "c".repeat(64))))],
+        );
         rel.name = Some("Ferrocut v1.3.0".into());
         let Ok(Check::Available(r)) = evaluate(rel, "1.2.0", Some("-windows-x64.exe")) else {
             panic!("expected an update")

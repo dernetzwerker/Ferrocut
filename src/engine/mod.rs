@@ -378,9 +378,7 @@ impl Engine {
                 let handles: Vec<_> = tools
                     .iter()
                     .map(|t| {
-                        s.spawn(move || {
-                            crate::installer::check_update(t.component, proxy, &t.path, t.version.as_deref(), t.allow_external)
-                        })
+                        s.spawn(move || crate::installer::check_update(t.component, proxy, &t.path, t.version.as_deref(), t.allow_external))
                     })
                     .collect();
                 let found: Vec<_> = handles.into_iter().filter_map(|h| h.join().ok().flatten()).collect();
@@ -578,7 +576,8 @@ fn probe_ytdlp(url: &str, cfg: &RunCfg, task: &Task) -> Result<(MediaInfo, Shiel
     let mut attempt = 0;
     loop {
         let mut cmd = proc::command(&bin);
-        cmd.args(ytdlp::probe_common_args(&cfg.tools, ab, shield)).args(ytdlp::probe_args(url));
+        cmd.args(ytdlp::probe_common_args(&cfg.tools, ab, shield))
+            .args(ytdlp::probe_args(url));
         let out = proc::run_capture_cmd(cmd, Duration::from_secs(150), 64 * 1024 * 1024, Some(&task.proc_slot));
         if task.cancelled() {
             return Err(Failure::other("cancelled"));

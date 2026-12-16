@@ -1,8 +1,8 @@
 // Application state, event handling, scheduling and the window shell
 
 use crate::detect::{self, Detection, Method};
-use crate::fmt::format_bytes;
 use crate::engine::{Engine, Event, Failure, FrameSlot, JobKind, JobSpec, JobUpdate, Progress, RunCfg, Shield, Stage, TrimSpec};
+use crate::fmt::format_bytes;
 use crate::i18n::{Lang, Tr};
 use crate::media::MediaInfo;
 use crate::settings::{AudioFormat, Quality, STORAGE_KEY, Settings, VideoContainer};
@@ -437,9 +437,7 @@ impl App {
                 });
             }
             if let Some((_, path)) = &ts.js_runtime {
-                let is_deno = path
-                    .file_stem()
-                    .is_some_and(|s| s.to_string_lossy().eq_ignore_ascii_case("deno"));
+                let is_deno = path.file_stem().is_some_and(|s| s.to_string_lossy().eq_ignore_ascii_case("deno"));
                 if is_deno {
                     probes.push(ToolProbe {
                         component: Component::Deno,
@@ -941,9 +939,11 @@ impl App {
                     .map(|(c, _)| *c)
                     .collect();
                 // Updated tools no longer need a notice
-                self.updates
-                    .tools
-                    .retain(|u| !items.iter().any(|(c, s)| *c == u.component && matches!(s, Stage::Done(_) | Stage::UpToDate(_))));
+                self.updates.tools.retain(|u| {
+                    !items
+                        .iter()
+                        .any(|(c, s)| *c == u.component && matches!(s, Stage::Done(_) | Stage::UpToDate(_)))
+                });
                 self.recheck_tools();
                 let t = self.tr();
                 if !ok {

@@ -88,9 +88,7 @@ impl App {
                                         let ts = tex.resolution_vec2();
                                         let scale = (rect.width() / ts.x.max(1.0)).min(rect.height() / ts.y.max(1.0));
                                         let fit = egui::Rect::from_center_size(rect.center(), ts * scale);
-                                        egui::Image::new((tex.id(), fit.size()))
-                                            .corner_radius(skin.r(8))
-                                            .paint_at(ui, fit);
+                                        egui::Image::new((tex.id(), fit.size())).corner_radius(skin.r(8)).paint_at(ui, fit);
                                         if f.inflight.is_some() || f.want != f.have {
                                             ui.painter().rect_filled(rect, skin.r(8), Color32::from_black_alpha(80));
                                             w::spinner(ui.painter(), rect.center(), 11.0, Color32::WHITE, ui.input(|x| x.time));

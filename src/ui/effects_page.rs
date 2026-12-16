@@ -142,12 +142,18 @@ fn title_bar_preview(p: &Painter, r: Rect, pal: &Palette, style: TitleBar) {
         }
         TitleBar::Windows => {
             for i in 0..3 {
-                let cell = Rect::from_min_size(pos2(bar.right() - 14.0 * (i as f32 + 1.0), bar.top()), vec2(14.0, bar.height() - 1.0));
+                let cell = Rect::from_min_size(
+                    pos2(bar.right() - 14.0 * (i as f32 + 1.0), bar.top()),
+                    vec2(14.0, bar.height() - 1.0),
+                );
                 if i == 0 {
                     p.rect_filled(cell, 0.0, Color32::from_rgb(0xC4, 0x2B, 0x1C));
                 }
                 let col = if i == 0 { Color32::WHITE } else { pal.text };
-                p.line_segment([cell.center() + vec2(-2.5, 0.0), cell.center() + vec2(2.5, 0.0)], Stroke::new(0.8, col));
+                p.line_segment(
+                    [cell.center() + vec2(-2.5, 0.0), cell.center() + vec2(2.5, 0.0)],
+                    Stroke::new(0.8, col),
+                );
             }
             p.rect_filled(Rect::from_center_size(pos2(bar.left() + 8.0, cy), vec2(7.0, 7.0)), 1.5, pal.accent);
         }
@@ -200,7 +206,10 @@ fn backdrop_preview(p: &Painter, r: Rect, pal: &Palette, kind: Backdrop, color: 
     match kind {
         Backdrop::None => {
             p.circle_stroke(r.center(), 9.0, Stroke::new(1.4, pal.faint));
-            p.line_segment([r.center() + vec2(-6.0, 6.0), r.center() + vec2(6.0, -6.0)], Stroke::new(1.4, pal.faint));
+            p.line_segment(
+                [r.center() + vec2(-6.0, 6.0), r.center() + vec2(6.0, -6.0)],
+                Stroke::new(1.4, pal.faint),
+            );
         }
         Backdrop::Rain => {
             for i in 0..14 {
@@ -315,7 +324,11 @@ impl App {
                         CursorStyle::RingDot => t.cur_ringdot,
                         CursorStyle::Crosshair => t.cur_cross,
                     };
-                    if option_card(ui, &skin, name, fx.cursor == style, |p, r| cursor_preview(p, r, &pal, style, cursor_col)).clicked() {
+                    if option_card(ui, &skin, name, fx.cursor == style, |p, r| {
+                        cursor_preview(p, r, &pal, style, cursor_col)
+                    })
+                    .clicked()
+                    {
                         fx.cursor = style;
                     }
                 }
@@ -323,7 +336,9 @@ impl App {
             if fx.cursor != CursorStyle::System {
                 inset(ui, &skin, |ui| {
                     color_row(ui, &skin, t, &mut fx.cursor_color, pal.accent);
-                    row(ui, &skin, t.fx_size, None, |ui| slider(ui, &mut fx.cursor_size, 0.5..=2.5, 0.05, percent));
+                    row(ui, &skin, t.fx_size, None, |ui| {
+                        slider(ui, &mut fx.cursor_size, 0.5..=2.5, 0.05, percent)
+                    });
                     row(ui, &skin, t.fx_trail, Some(t.fx_trail_desc), |ui| {
                         w::switch(ui, &skin, &mut fx.cursor_trail);
                     });
@@ -338,7 +353,9 @@ impl App {
             if fx.spotlight {
                 inset(ui, &skin, |ui| {
                     color_row(ui, &skin, t, &mut fx.spotlight_color, pal.accent);
-                    row(ui, &skin, t.fx_strength, None, |ui| slider(ui, &mut fx.spotlight_strength, 0.0..=1.0, 0.01, percent));
+                    row(ui, &skin, t.fx_strength, None, |ui| {
+                        slider(ui, &mut fx.spotlight_strength, 0.0..=1.0, 0.01, percent)
+                    });
                     row(ui, &skin, t.fx_radius, None, |ui| {
                         slider(ui, &mut fx.spotlight_radius, 80.0..=900.0, 10.0, |v| format!("{v:.0} px"))
                     });
@@ -353,8 +370,12 @@ impl App {
             if fx.glow {
                 inset(ui, &skin, |ui| {
                     color_row(ui, &skin, t, &mut fx.glow_color, pal.accent);
-                    row(ui, &skin, t.fx_strength, None, |ui| slider(ui, &mut fx.glow_strength, 0.0..=1.0, 0.01, percent));
-                    row(ui, &skin, t.fx_size, None, |ui| slider(ui, &mut fx.glow_size, 4.0..=48.0, 1.0, |v| format!("{v:.0} px")));
+                    row(ui, &skin, t.fx_strength, None, |ui| {
+                        slider(ui, &mut fx.glow_strength, 0.0..=1.0, 0.01, percent)
+                    });
+                    row(ui, &skin, t.fx_size, None, |ui| {
+                        slider(ui, &mut fx.glow_size, 4.0..=48.0, 1.0, |v| format!("{v:.0} px"))
+                    });
                 });
             }
             w::divider(ui, &skin);
@@ -374,7 +395,11 @@ impl App {
                     let mut preview_fx = fx.clone();
                     preview_fx.backdrop = kind;
                     let col = crate::ui::fx::Fx::backdrop_color(&preview_fx, &pal);
-                    if option_card(ui, &skin, name, fx.backdrop == kind, |p, r| backdrop_preview(p, r, &pal, kind, col, time)).clicked() {
+                    if option_card(ui, &skin, name, fx.backdrop == kind, |p, r| {
+                        backdrop_preview(p, r, &pal, kind, col, time)
+                    })
+                    .clicked()
+                    {
                         fx.backdrop = kind;
                     }
                 }
@@ -397,22 +422,38 @@ impl App {
                     if fx.backdrop == Backdrop::Threads {
                         row(ui, &skin, t.fx_threads_mode, Some(t.fx_threads_mode_desc), |ui| {
                             let mut idx = usize::from(!fx.threads_stick);
-                            if w::segmented(ui, &skin, egui::Id::unique("threads-mode-seg"), &[t.thr_stick, t.thr_repel], &mut idx) {
+                            if w::segmented(
+                                ui,
+                                &skin,
+                                egui::Id::unique("threads-mode-seg"),
+                                &[t.thr_stick, t.thr_repel],
+                                &mut idx,
+                            ) {
                                 fx.threads_stick = idx == 0;
                             }
                         });
                     }
                     if matches!(fx.backdrop, Backdrop::Grid | Backdrop::Threads) {
-                        let label = if fx.backdrop == Backdrop::Grid { t.fx_grid_size } else { t.fx_thread_len };
+                        let label = if fx.backdrop == Backdrop::Grid {
+                            t.fx_grid_size
+                        } else {
+                            t.fx_thread_len
+                        };
                         row(ui, &skin, label, None, |ui| {
                             slider(ui, &mut fx.grid_size, 16.0..=120.0, 1.0, |v| format!("{v:.0} px"))
                         });
                     }
                     if fx.backdrop != Backdrop::Grid {
-                        row(ui, &skin, t.fx_density, None, |ui| slider(ui, &mut fx.backdrop_density, 0.1..=3.0, 0.05, percent));
+                        row(ui, &skin, t.fx_density, None, |ui| {
+                            slider(ui, &mut fx.backdrop_density, 0.1..=3.0, 0.05, percent)
+                        });
                     }
-                    row(ui, &skin, t.fx_speed, None, |ui| slider(ui, &mut fx.backdrop_speed, 0.1..=3.0, 0.05, percent));
-                    row(ui, &skin, t.fx_opacity, None, |ui| slider(ui, &mut fx.backdrop_opacity, 0.05..=1.0, 0.01, percent));
+                    row(ui, &skin, t.fx_speed, None, |ui| {
+                        slider(ui, &mut fx.backdrop_speed, 0.1..=3.0, 0.05, percent)
+                    });
+                    row(ui, &skin, t.fx_opacity, None, |ui| {
+                        slider(ui, &mut fx.backdrop_opacity, 0.05..=1.0, 0.01, percent)
+                    });
                     row(ui, &skin, t.fx_interact, Some(t.fx_interact_desc), |ui| {
                         slider(ui, &mut fx.backdrop_interact, 0.0..=1.0, 0.01, percent)
                     });

@@ -140,8 +140,15 @@ impl App {
                 }
             } else {
                 let enabled = !self.updates.running;
-                if w::primary_button(ui, skin, t.upd_tools_btn, Some(Icon::Download), enabled, vec2(ui.available_width(), 34.0))
-                    .clicked()
+                if w::primary_button(
+                    ui,
+                    skin,
+                    t.upd_tools_btn,
+                    Some(Icon::Download),
+                    enabled,
+                    vec2(ui.available_width(), 34.0),
+                )
+                .clicked()
                 {
                     self.install_tool_updates(&ctx);
                 }

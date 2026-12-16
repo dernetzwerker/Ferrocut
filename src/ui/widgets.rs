@@ -56,7 +56,11 @@ impl Skin {
     }
 
     pub fn surface(&self, c: Color32) -> Color32 {
-        if self.surface_alpha >= 0.999 { c } else { Palette::alpha(c, self.surface_alpha) }
+        if self.surface_alpha >= 0.999 {
+            c
+        } else {
+            Palette::alpha(c, self.surface_alpha)
+        }
     }
 
     // Soft light behind an element; call before painting the element itself. `level` scales it (hover, selection).
@@ -479,7 +483,12 @@ pub fn progress_bar(ui: &mut Ui, skin: &Skin, id: Id, fraction: Option<f32>, act
             let w = rect.width() * 0.28;
             let x = rect.left() - w + (rect.width() + w) * ease_out(phase);
             if color.is_none() {
-                skin.glow(p, Rect::from_min_size(pos2(x, rect.top()), vec2(w, rect.height())).intersect(rect), radius, 0.6);
+                skin.glow(
+                    p,
+                    Rect::from_min_size(pos2(x, rect.top()), vec2(w, rect.height())).intersect(rect),
+                    radius,
+                    0.6,
+                );
             }
             clip.rect_filled(Rect::from_min_size(pos2(x, rect.top()), vec2(w, rect.height())), radius, fill_col);
         }
