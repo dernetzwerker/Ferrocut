@@ -270,7 +270,7 @@ Escalation waits 3 s → 8 s → 15 s. A protection level that worked during the
 ## Building
 
 ```bash
-git clone https://github.com/<your-user>/ferrocut.git
+git clone https://github.com/dernetzwerker/ferrocut.git
 cd ferrocut
 cargo build --release
 # binary: target/release/ferrocut (ferrocut.exe on Windows)
