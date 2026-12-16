@@ -230,7 +230,8 @@ fn fetch_with(agent: Agent, url: &str, limit: u64) -> Result<Vec<u8>, String> {
 
 pub fn fetch_thumbnail(url: &str, proxy: Option<&str>) -> Option<egui::ColorImage> {
     let bytes = fetch_bytes_limited(url, proxy, THUMB_LIMIT).ok()?;
-    decode_image(&bytes, 960)
+    // The card is 224 px wide; 640 px stays sharp up to the largest UI scale on HiDPI screens
+    decode_image(&bytes, 640)
 }
 
 // Decodes with allocation limits (guards against decompression bombs) and downsizes
@@ -243,7 +244,8 @@ pub fn decode_image(bytes: &[u8], max_width: u32) -> Option<egui::ColorImage> {
     reader.limits(limits);
     let img = reader.decode().ok()?;
     let img = if img.width() > max_width {
-        img.resize(max_width, max_width * 4, image::imageops::FilterType::Triangle)
+        // thumbnail() is a fast integer box filter, well suited to downscaling previews
+        img.thumbnail(max_width, max_width.saturating_mul(4))
     } else {
         img
     };

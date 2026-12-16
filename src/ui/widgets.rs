@@ -8,10 +8,20 @@ use egui::{
 use std::time::Duration;
 
 #[derive(Clone, Copy)]
+pub struct Glow {
+    pub color: Color32,
+    pub strength: f32,
+    pub size: f32,
+}
+
+#[derive(Clone, Copy)]
 pub struct Skin {
     pub pal: Palette,
     pub radius: f32,
     pub density: f32,
+    pub glow: Option<Glow>,
+    // Alpha of cards and the sidebar, so ambient backgrounds can shine through
+    pub surface_alpha: f32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -24,11 +34,52 @@ pub enum Tone {
 
 impl Skin {
     pub fn new(app: &crate::settings::Appearance) -> Self {
+        let pal = Palette::from_appearance(app);
+        let fx = &app.effects;
+        let glow = (fx.glow && fx.glow_strength > 0.0).then(|| Glow {
+            color: fx.glow_color.map_or(pal.accent, |c| Color32::from_rgb(c[0], c[1], c[2])),
+            strength: fx.glow_strength,
+            size: fx.glow_size,
+        });
         Self {
-            pal: Palette::from_appearance(app),
+            pal,
             radius: app.radius,
             density: app.density.factor(),
+            glow,
+            // Panels only turn translucent when there is something behind them worth seeing
+            surface_alpha: if fx.backdrop != crate::settings::Backdrop::None || fx.spotlight {
+                fx.surface_opacity
+            } else {
+                1.0
+            },
         }
+    }
+
+    pub fn surface(&self, c: Color32) -> Color32 {
+        if self.surface_alpha >= 0.999 { c } else { Palette::alpha(c, self.surface_alpha) }
+    }
+
+    // Soft light behind an element; call before painting the element itself. `level` scales it (hover, selection).
+    pub fn glow(&self, painter: &egui::Painter, rect: Rect, radius: CornerRadius, level: f32) {
+        if let Some(s) = self.glow_shape(rect, radius, level) {
+            painter.add(s);
+        }
+    }
+
+    // For containers whose size is only known after layout: reserve a slot with
+    // `painter.add(Shape::Noop)` first, then fill it with this shape
+    pub fn glow_shape(&self, rect: Rect, radius: CornerRadius, level: f32) -> Option<Shape> {
+        let g = self.glow?;
+        let a = (g.strength * level).clamp(0.0, 1.0);
+        if a <= 0.01 {
+            return None;
+        }
+        let spread = g.size * (0.35 + 0.25 * level.min(1.5));
+        Some(
+            egui::epaint::RectShape::filled(rect.expand(spread * 0.25), radius, Palette::alpha(g.color, a * 0.85))
+                .with_blur_width(spread * 2.0)
+                .into(),
+        )
     }
 
     // Corner radius scaled by the user's roundness setting
@@ -105,7 +156,7 @@ pub fn panel<R>(ui: &mut Ui, skin: &Skin, add: impl FnOnce(&mut Ui) -> R) -> R {
         }
     };
     Frame::new()
-        .fill(pal.card)
+        .fill(skin.surface(pal.card))
         .stroke(Stroke::new(1.0, pal.border))
         .corner_radius(skin.r(10))
         .inner_margin(Margin::symmetric(skin.sp(20.0) as i8, skin.sp(18.0) as i8))
@@ -157,6 +208,9 @@ pub fn primary_button(ui: &mut Ui, skin: &Skin, text: &str, icon: Option<Icon>, 
         } else {
             (pal.elevated, pal.faint)
         };
+        if enabled {
+            skin.glow(p, rect, radius, 0.65 + 0.6 * hover);
+        }
         p.rect_filled(rect, radius, fill);
         if resp.has_focus() {
             p.rect_stroke(rect.expand(2.0), skin.r(10), Stroke::new(1.5, pal.accent), StrokeKind::Outside);
@@ -241,6 +295,7 @@ pub fn chip(ui: &mut Ui, skin: &Skin, label: &str, sub: Option<&str>, selected: 
         let p = ui.painter();
         let radius = skin.r(8);
         let idle = Palette::mix(pal.elevated, pal.hover, hover);
+        skin.glow(p, rect, radius, sel * 0.7);
         p.rect_filled(rect, radius, Palette::mix(idle, pal.accent_soft(), sel));
         let stroke = Palette::mix(pal.border, pal.accent, sel);
         p.rect_stroke(rect, radius, Stroke::new(1.0 + sel * 0.5, stroke), StrokeKind::Inside);
@@ -302,6 +357,9 @@ pub fn switch(ui: &mut Ui, skin: &Skin, on: &mut bool) -> Response {
         let on_col = Palette::mix(pal.accent, pal.accent_hover, hover);
         let enabled = ui.is_enabled();
         let fill = if enabled { Palette::mix(off, on_col, t) } else { pal.elevated };
+        if enabled {
+            skin.glow(p, rect, skin.r(10), t * 0.6);
+        }
         p.rect_filled(rect, skin.r(10), fill);
         if !pal.dark && t < 0.5 {
             p.rect_stroke(rect, skin.r(10), Stroke::new(1.0, pal.border), StrokeKind::Inside);
@@ -408,6 +466,9 @@ pub fn progress_bar(ui: &mut Ui, skin: &Skin, id: Id, fraction: Option<f32>, act
             let shown = ui.ctx().animate_value_with_time(id, f.clamp(0.0, 1.0), 0.3);
             if shown > 0.001 {
                 let fill = Rect::from_min_size(rect.min, vec2((rect.width() * shown).max(6.0), rect.height()));
+                if color.is_none() {
+                    skin.glow(p, fill, radius, 0.7);
+                }
                 p.rect_filled(fill, radius, fill_col);
             }
         }
@@ -417,6 +478,9 @@ pub fn progress_bar(ui: &mut Ui, skin: &Skin, id: Id, fraction: Option<f32>, act
             let phase = (time * 0.75).fract() as f32;
             let w = rect.width() * 0.28;
             let x = rect.left() - w + (rect.width() + w) * ease_out(phase);
+            if color.is_none() {
+                skin.glow(p, Rect::from_min_size(pos2(x, rect.top()), vec2(w, rect.height())).intersect(rect), radius, 0.6);
+            }
             clip.rect_filled(Rect::from_min_size(pos2(x, rect.top()), vec2(w, rect.height())), radius, fill_col);
         }
     }
@@ -488,12 +552,19 @@ pub fn timeline(ui: &mut Ui, skin: &Skin, id: Id, duration: f64, start: &mut f64
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
         let steps = [1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 900.0, 1800.0, 3600.0];
-        let step = steps.iter().copied().find(|s| dur / s <= 10.0).unwrap_or(7200.0);
+        // The step grows with the duration and the tick count is capped, so absurd metadata durations
+        // cannot stall the frame; ticks are computed by index to avoid float drift
+        let step = steps
+            .iter()
+            .copied()
+            .find(|s| dur / s <= 10.0)
+            .unwrap_or_else(|| (dur / 10.0).max(7200.0));
         let minor = step / 5.0;
-        let mut t = 0.0;
-        while t <= dur + 1e-6 {
+        let ticks = ((dur / minor + 1e-6).floor() as usize).min(64);
+        for k in 0..=ticks {
+            let t = k as f64 * minor;
             let x = to_x(t);
-            let is_major = ((t / step).round() * step - t).abs() < 1e-6;
+            let is_major = k % 5 == 0;
             let h = if is_major { 6.0 } else { 3.0 };
             p.line_segment(
                 [pos2(x, track.top() - 4.0 - h), pos2(x, track.top() - 4.0)],
@@ -508,7 +579,6 @@ pub fn timeline(ui: &mut Ui, skin: &Skin, id: Id, duration: f64, start: &mut f64
                     pal.faint,
                 );
             }
-            t += minor;
         }
         p.rect_filled(track, skin.r(5), pal.track);
         let sel = Rect::from_min_max(pos2(to_x(*start), track.top()), pos2(to_x(*end), track.bottom()));
@@ -530,6 +600,7 @@ pub fn timeline(ui: &mut Ui, skin: &Skin, id: Id, duration: f64, start: &mut f64
             let w = 3.5 + a * 1.5;
             let dir = if i == 0 { 1.0 } else { -1.0 };
             let bar = Rect::from_min_max(pos2(x - w / 2.0, track.top() - 1.0), pos2(x + w / 2.0, track.bottom() + 1.0));
+            skin.glow(p, bar, skin.r(1), 0.5 + a * 0.6);
             p.rect_filled(bar, skin.r(1), pal.accent);
             for y in [track.top() - 1.0, track.bottom() + 1.0 - w] {
                 let serif = Rect::from_min_size(pos2(if dir > 0.0 { x - w / 2.0 } else { x + w / 2.0 - 10.0 }, y), vec2(10.0, w));

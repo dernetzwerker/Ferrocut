@@ -1,6 +1,7 @@
 // Application state, event handling, scheduling and the window shell
 
 use crate::detect::{self, Detection, Method};
+use crate::fmt::format_bytes;
 use crate::engine::{Engine, Event, Failure, FrameSlot, JobKind, JobSpec, JobUpdate, Progress, RunCfg, Shield, Stage, TrimSpec};
 use crate::i18n::{Lang, Tr};
 use crate::media::MediaInfo;
@@ -29,7 +30,8 @@ pub enum ProbeState {
     },
     Ready {
         req: u64,
-        info: Box<MediaInfo>,
+        // Shared so the download page can hold it per frame without deep-cloning formats and headers
+        info: Arc<MediaInfo>,
         shield: Shield,
         thumb: Option<TextureHandle>,
         thumb_loading: bool,
@@ -58,6 +60,8 @@ pub struct Job {
     pub progress: Progress,
     pub shield: Option<Shield>,
     pub files: Vec<PathBuf>,
+    // Formatted sizes, read once when the job finishes instead of on every frame
+    pub sizes: Vec<String>,
     pub failure: Option<Failure>,
 }
 
@@ -144,6 +148,31 @@ pub struct InstallState {
     pub items: Vec<(crate::installer::Component, crate::installer::Stage)>,
 }
 
+// Ferrocut and tool updates: what the last check found and how the self-update is going
+#[derive(Default)]
+pub struct UpdateCenter {
+    pub checking: bool,
+    // The running check was started from the button, so its result is always reported
+    pub manual: bool,
+    pub auto_done: bool,
+    pub checked: bool,
+    pub check_error: Option<String>,
+    pub app: Option<crate::updater::Release>,
+    pub tools: Vec<crate::installer::ToolUpdate>,
+    pub dismissed: bool,
+    pub running: bool,
+    pub stage: Option<crate::installer::Stage>,
+    pub error: Option<crate::updater::Fail>,
+    // Set once the new version is in place and only the restart is left
+    pub restart: Option<PathBuf>,
+}
+
+impl UpdateCenter {
+    pub fn count(&self) -> usize {
+        usize::from(self.app.is_some()) + self.tools.len()
+    }
+}
+
 pub struct App {
     pub settings: Settings,
     pub skin: Skin,
@@ -151,6 +180,7 @@ pub struct App {
     rx: Receiver<Event>,
     pub tools: Option<Arc<ToolStatus>>,
     pub tools_busy: bool,
+    pub shadow_check: Vec<crate::installer::Component>,
     pub update_busy: bool,
     pub update_msg: Option<Result<String, String>>,
     pub page: Page,
@@ -176,6 +206,11 @@ pub struct App {
     applied_font: Option<crate::settings::FontChoice>,
     pub install: Option<InstallState>,
     pub cookie_file_text: String,
+    fx: crate::ui::fx::Fx,
+    applied_title_bar: Option<crate::settings::TitleBar>,
+    pub updates: UpdateCenter,
+    // The updated program to start when this one has closed
+    relaunch: Option<PathBuf>,
 }
 
 const TOAST_LIFE: f64 = 4.0;
@@ -202,6 +237,7 @@ impl App {
             rx,
             tools: None,
             tools_busy: true,
+            shadow_check: Vec::new(),
             update_busy: false,
             update_msg: None,
             page: Page::Download,
@@ -223,8 +259,37 @@ impl App {
             applied_font: None,
             install: None,
             cookie_file_text,
+            fx: crate::ui::fx::Fx::default(),
+            applied_title_bar: None,
+            updates: UpdateCenter::default(),
+            relaunch: None,
         };
         app.apply_theme(&cc.egui_ctx);
+        // Debug builds only: fills the update notice with sample data for UI work and screenshots
+        #[cfg(debug_assertions)]
+        if std::env::var_os("FERROCUT_DEMO_UPDATE").is_some() {
+            app.updates.auto_done = true;
+            app.updates.app = Some(crate::updater::Release {
+                version: "1.3.0".into(),
+                page: crate::updater::releases_page(),
+                notes: String::new(),
+                asset: Some(crate::updater::Asset {
+                    name: "ferrocut-1.3.0-windows-x64.exe".into(),
+                    url: String::new(),
+                    size: 14_200_000,
+                    sha256: None,
+                    sums_url: None,
+                }),
+            });
+            app.updates.tools = vec![crate::installer::ToolUpdate {
+                component: crate::installer::Component::YtDlp,
+                latest: "2026.12.20".into(),
+            }];
+        }
+        if crate::updater::just_updated() {
+            let msg = app.tr().upd_done.replace("{v}", crate::updater::VERSION);
+            app.toast(&cc.egui_ctx, ToastKind::Success, msg);
+        }
         app
     }
 
@@ -255,6 +320,12 @@ impl App {
         if (ctx.zoom_factor() - app.ui_scale).abs() > 0.001 {
             ctx.set_zoom_factor(app.ui_scale);
         }
+        // The custom title bars replace the system frame
+        if self.applied_title_bar != Some(app.effects.title_bar) {
+            let native = app.effects.title_bar == crate::settings::TitleBar::Native;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(native));
+            self.applied_title_bar = Some(app.effects.title_bar);
+        }
         self.applied_appearance = Some(self.settings.appearance.clone());
     }
 
@@ -274,6 +345,32 @@ impl App {
         v
     }
 
+    // After an install, tell the user when a custom path keeps an older copy in use
+    fn warn_shadowed_tools(&mut self, ctx: &egui::Context) {
+        use crate::installer::Component;
+        let comps = std::mem::take(&mut self.shadow_check);
+        let (Some(ts), Some(managed)) = (self.tools.clone(), crate::installer::managed_bin_dir()) else {
+            return;
+        };
+        let t = self.tr();
+        for c in comps {
+            let active = match c {
+                Component::YtDlp => ts.ytdlp.path.clone(),
+                Component::Ffmpeg => ts.ffmpeg.path.clone(),
+                Component::Deno => ts.js_runtime.as_ref().map(|(_, p)| p.clone()),
+            };
+            if let Some(path) = active
+                && !path.starts_with(&managed)
+            {
+                let msg = t
+                    .inst_shadowed
+                    .replace("{tool}", c.name())
+                    .replace("{path}", &path.display().to_string());
+                self.toast(ctx, ToastKind::Error, msg);
+            }
+        }
+    }
+
     pub fn start_install(&mut self, ctx: &egui::Context, components: Vec<crate::installer::Component>) {
         if components.is_empty() || self.install.as_ref().is_some_and(|i| i.running) {
             return;
@@ -283,12 +380,129 @@ impl App {
             self.toast(ctx, ToastKind::Info, msg);
             return;
         }
-        let proxy = crate::settings::validate_proxy(&self.settings.antibot.proxy).ok().flatten();
+        if self.updates.running {
+            return;
+        }
+        let proxy = self.proxy();
         self.install = Some(InstallState {
             running: true,
             items: components.iter().map(|c| (*c, crate::installer::Stage::Waiting)).collect(),
         });
         self.engine.install(components, proxy);
+    }
+
+    fn proxy(&self) -> Option<String> {
+        crate::settings::validate_proxy(&self.settings.antibot.proxy).ok().flatten()
+    }
+
+    // ---------- updates ----------
+
+    // Looks for a newer Ferrocut and newer releases of the tools Ferrocut manages
+    pub fn check_updates(&mut self, ctx: &egui::Context, manual: bool) {
+        use crate::engine::ToolProbe;
+        use crate::installer::Component;
+        if self.updates.checking {
+            self.updates.manual |= manual;
+            return;
+        }
+        // A tool install changes the versions being compared; it re-checks tools when it is done
+        if self.install.as_ref().is_some_and(|i| i.running) || self.updates.running {
+            if manual {
+                let msg = self.tr().upd_busy;
+                self.toast(ctx, ToastKind::Info, msg);
+            }
+            return;
+        }
+        let mut probes = Vec::new();
+        if let Some(ts) = &self.tools {
+            if ts.ytdlp.ok()
+                && let Some(path) = ts.ytdlp.path.clone()
+            {
+                probes.push(ToolProbe {
+                    component: Component::YtDlp,
+                    path,
+                    version: ts.ytdlp.version.clone(),
+                    allow_external: self.settings.ytdlp_path.trim().is_empty(),
+                });
+            }
+            if ts.ffmpeg.ok()
+                && ts.ffprobe.ok()
+                && let Some(path) = ts.ffmpeg.path.clone()
+            {
+                probes.push(ToolProbe {
+                    component: Component::Ffmpeg,
+                    path,
+                    version: ts.ffmpeg.version.clone(),
+                    allow_external: false,
+                });
+            }
+            if let Some((_, path)) = &ts.js_runtime {
+                let is_deno = path
+                    .file_stem()
+                    .is_some_and(|s| s.to_string_lossy().eq_ignore_ascii_case("deno"));
+                if is_deno {
+                    probes.push(ToolProbe {
+                        component: Component::Deno,
+                        path: path.clone(),
+                        version: None,
+                        allow_external: false,
+                    });
+                }
+            }
+        }
+        self.updates.checking = true;
+        self.updates.manual = manual;
+        self.engine.check_updates(probes, self.proxy());
+    }
+
+    // True while something would be interrupted by replacing the program
+    fn busy_for_update(&self) -> bool {
+        self.jobs.iter().any(|j| matches!(j.state, JobState::Running | JobState::Queued))
+            || self.install.as_ref().is_some_and(|i| i.running)
+            || self.editor.as_ref().is_some_and(|e| e.loading)
+    }
+
+    pub fn start_self_update(&mut self, ctx: &egui::Context) {
+        let Some(rel) = self.updates.app.clone() else { return };
+        if self.updates.running || self.updates.restart.is_some() {
+            return;
+        }
+        if rel.asset.is_none() {
+            ctx.open_url(egui::OpenUrl::new_tab(rel.page));
+            return;
+        }
+        if self.busy_for_update() {
+            let msg = self.tr().upd_busy;
+            self.toast(ctx, ToastKind::Info, msg);
+            return;
+        }
+        self.updates.running = true;
+        self.updates.error = None;
+        self.updates.stage = Some(crate::installer::Stage::Waiting);
+        self.engine.self_update(rel, self.proxy());
+    }
+
+    pub fn cancel_self_update(&mut self) {
+        if self.updates.running {
+            self.engine.cancel_self_update();
+        }
+    }
+
+    // Closes the window; the new version is started from `on_exit` once everything is saved
+    pub fn restart_into_update(&mut self, ctx: &egui::Context) {
+        let Some(exe) = self.updates.restart.clone() else { return };
+        if self.busy_for_update() {
+            let msg = self.tr().upd_busy;
+            self.toast(ctx, ToastKind::Info, msg);
+            return;
+        }
+        self.relaunch = Some(exe);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    pub fn install_tool_updates(&mut self, ctx: &egui::Context) {
+        let comps: Vec<_> = self.updates.tools.iter().map(|u| u.component).collect();
+        self.start_install(ctx, comps);
     }
 
     pub fn run_cfg(&self) -> Option<RunCfg> {
@@ -470,6 +684,7 @@ impl App {
             progress: Progress::default(),
             shield: None,
             files: Vec::new(),
+            sizes: Vec::new(),
             failure: None,
         });
         id
@@ -491,7 +706,10 @@ impl App {
             j.progress = Progress::default();
             j.failure = None;
             j.files.clear();
+            j.sizes.clear();
+            // Retry with the countermeasures that were last in effect
             j.spec.shield = j.shield.or(j.spec.shield);
+            j.shield = None;
         }
     }
 
@@ -624,6 +842,83 @@ impl App {
             Event::Tools(status) => {
                 self.tools = Some(status);
                 self.tools_busy = false;
+                self.warn_shadowed_tools(ctx);
+                // The automatic check needs the installed versions, so it waits for the first tool check
+                if !self.updates.auto_done {
+                    self.updates.auto_done = true;
+                    if self.settings.auto_update_check {
+                        self.check_updates(ctx, false);
+                    }
+                }
+            }
+            Event::UpdateCheck { app, tools } => {
+                let manual = std::mem::take(&mut self.updates.manual);
+                self.updates.checking = false;
+                self.updates.checked = true;
+                let before = self.updates.count();
+                let prev_app = self.updates.app.as_ref().map(|r| r.version.clone());
+                match app {
+                    Ok(crate::updater::Check::Available(rel)) => {
+                        // Keep a finished download; a restart into it is all that is left
+                        if self.updates.restart.is_none() && !self.updates.running {
+                            self.updates.app = Some(rel);
+                        }
+                        self.updates.check_error = None;
+                    }
+                    Ok(crate::updater::Check::UpToDate) => {
+                        if !self.updates.running && self.updates.restart.is_none() {
+                            self.updates.app = None;
+                        }
+                        self.updates.check_error = None;
+                    }
+                    Err(e) => self.updates.check_error = Some(e),
+                }
+                self.updates.tools = tools;
+                let new_app = self.updates.app.as_ref().map(|r| r.version.clone());
+                // Show the card again when something new turned up or the user asked
+                if manual || self.updates.count() > before || new_app != prev_app {
+                    self.updates.dismissed = false;
+                }
+                // A failure from an older release says nothing about a newer one
+                if new_app != prev_app {
+                    self.updates.error = None;
+                }
+                let t = self.tr();
+                if manual && self.updates.count() == 0 {
+                    match self.updates.check_error.clone() {
+                        Some(e) => {
+                            let msg = t.upd_check_failed.replace("{e}", &crate::fmt::clean_display(&e, 160));
+                            self.toast(ctx, ToastKind::Error, msg);
+                        }
+                        None => self.toast(ctx, ToastKind::Success, t.upd_uptodate),
+                    }
+                }
+            }
+            Event::SelfUpdate(stage) => {
+                if self.updates.running {
+                    self.updates.stage = Some(stage);
+                }
+            }
+            Event::SelfUpdateFinished(result) => {
+                self.updates.running = false;
+                self.updates.stage = None;
+                match result {
+                    Ok(exe) => {
+                        self.updates.restart = Some(exe);
+                        self.updates.dismissed = false;
+                        // Restart right away unless that would interrupt something
+                        if !self.busy_for_update() {
+                            self.restart_into_update(ctx);
+                        }
+                    }
+                    Err(crate::updater::Fail::Cancelled) => {}
+                    Err(fail) => {
+                        let msg = update_fail_text(self.tr(), &fail);
+                        self.updates.error = Some(fail);
+                        self.updates.dismissed = false;
+                        self.toast(ctx, ToastKind::Error, msg);
+                    }
+                }
             }
             Event::Install { component, stage } => {
                 if let Some(st) = &mut self.install
@@ -633,19 +928,30 @@ impl App {
                 }
             }
             Event::InstallFinished => {
-                let ok = self
-                    .install
-                    .as_ref()
-                    .is_some_and(|st| st.items.iter().all(|(_, s)| matches!(s, crate::installer::Stage::Done(_))));
+                use crate::installer::Stage;
+                let items = self.install.as_ref().map(|st| st.items.clone()).unwrap_or_default();
+                let ok = items.iter().all(|(_, s)| matches!(s, Stage::Done(_) | Stage::UpToDate(_)));
+                let all_current = items.iter().all(|(_, s)| matches!(s, Stage::UpToDate(_)));
                 if let Some(st) = &mut self.install {
                     st.running = false;
                 }
+                self.shadow_check = items
+                    .iter()
+                    .filter(|(_, s)| matches!(s, Stage::Done(_) | Stage::UpToDate(_)))
+                    .map(|(c, _)| *c)
+                    .collect();
+                // Updated tools no longer need a notice
+                self.updates
+                    .tools
+                    .retain(|u| !items.iter().any(|(c, s)| *c == u.component && matches!(s, Stage::Done(_) | Stage::UpToDate(_))));
                 self.recheck_tools();
                 let t = self.tr();
-                if ok {
-                    self.toast(ctx, ToastKind::Success, t.inst_finished);
-                } else {
+                if !ok {
                     self.toast(ctx, ToastKind::Error, t.inst_some_failed);
+                } else if all_current {
+                    self.toast(ctx, ToastKind::Info, t.inst_all_uptodate);
+                } else {
+                    self.toast(ctx, ToastKind::Success, t.inst_finished);
                 }
             }
             Event::UpdateDone(res) => {
@@ -675,7 +981,7 @@ impl App {
                         let thumb_loading = info.thumbnail.is_some();
                         ProbeState::Ready {
                             req,
-                            info: Box::new(info),
+                            info: Arc::new(info),
                             shield,
                             thumb: None,
                             thumb_loading,
@@ -763,6 +1069,10 @@ impl App {
                     .and_then(|f| f.file_name())
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
+                job.sizes = files
+                    .iter()
+                    .map(|f| std::fs::metadata(f).map(|m| format_bytes(m.len())).unwrap_or_default())
+                    .collect();
                 job.files = files;
                 toast = Some((ToastKind::Success, format!("{} {}", t.saved, crate::fmt::clean_display(&name, 60))));
             }
@@ -852,7 +1162,7 @@ impl App {
             (Page::Download, Icon::Download, t.nav_download, 0usize),
             (Page::Queue, Icon::Queue, t.nav_queue, active_jobs),
             (Page::Editor, Icon::Cut, t.nav_editor, 0),
-            (Page::Settings, Icon::Sliders, t.nav_settings, 0),
+            (Page::Settings, Icon::Sliders, t.nav_settings, self.updates.count()),
         ];
         let item_h = 38.0;
         let gap = 2.0;
@@ -866,6 +1176,7 @@ impl App {
         let pill = Rect::from_min_size(pos2(ui.cursor().left(), top + y), vec2(width, item_h));
         ui.painter().rect_filled(pill, skin.r(8), pal.elevated);
         let bar = Rect::from_min_size(pos2(pill.left(), pill.top() + 11.0), vec2(3.0, item_h - 22.0));
+        skin.glow(ui.painter(), bar, skin.r(2), 0.9);
         ui.painter().rect_filled(bar, skin.r(2), pal.accent);
 
         for (page, icon, label, count) in items {
@@ -972,7 +1283,7 @@ impl App {
         self.settings.language = lang;
     }
 
-    fn toasts_overlay(&mut self, ctx: &egui::Context) {
+    fn toasts_overlay(&mut self, ctx: &egui::Context, lift: f32) {
         let now = Self::now(ctx);
         self.toasts.retain(|t| now - t.born < TOAST_LIFE);
         if self.toasts.is_empty() {
@@ -983,7 +1294,7 @@ impl App {
         let pal = skin.pal;
         let motion = w::motion(ctx);
         let screen = ctx.content_rect();
-        let mut y = screen.bottom() - 20.0;
+        let mut y = screen.bottom() - 20.0 - lift;
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::unique("toasts")));
         for toast in self.toasts.iter().rev() {
             let age = (now - toast.born) as f32;
@@ -1039,6 +1350,18 @@ impl App {
         ui.add_space(2.0);
         ui.label(egui::RichText::new(sub).font(font(13.5)).color(pal.dim));
         ui.add_space(18.0);
+    }
+}
+
+pub fn update_fail_text(t: &Tr, fail: &crate::updater::Fail) -> String {
+    use crate::updater::Fail;
+    match fail {
+        Fail::Cancelled => String::new(),
+        Fail::NoBuild => t.upd_unsupported.to_string(),
+        Fail::NoChecksum => t.upd_no_checksum.to_string(),
+        Fail::Checksum => t.inst_checksum.to_string(),
+        Fail::NotWritable(dir) => t.upd_not_writable.replace("{dir}", &dir.display().to_string()),
+        Fail::Other(e) => t.upd_failed.replace("{e}", &crate::fmt::clean_display(e, 200)),
     }
 }
 
@@ -1118,18 +1441,24 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.apply_theme(&ctx);
         let pal = self.skin.pal;
+        // Background and ambient scene first; everything after this paints on top of it
+        let screen = ctx.content_rect();
+        let reduce_motion = self.settings.appearance.reduce_motion;
+        self.fx
+            .paint_background(&ctx, ui.painter(), screen, &pal, &self.settings.appearance.effects, reduce_motion);
+        self.title_bar(ui);
         egui::Panel::left("sidebar")
             .exact_size(220.0)
             .resizable(false)
             .show_separator_line(false)
             .frame(
                 Frame::new()
-                    .fill(pal.sidebar)
+                    .fill(self.skin.surface(pal.sidebar))
                     .inner_margin(Margin::symmetric(12, 0))
                     .stroke(Stroke::new(1.0, pal.border)),
             )
             .show(ui, |ui| self.sidebar(ui));
-        egui::CentralPanel::default().frame(Frame::new().fill(pal.bg)).show(ui, |ui| {
+        egui::CentralPanel::default().frame(Frame::new()).show(ui, |ui| {
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .id_salt(("page", self.page as u8))
@@ -1156,7 +1485,10 @@ impl eframe::App for App {
                     });
                 });
         });
-        self.toasts_overlay(&ctx);
+        let card_h = self.update_card(&ctx);
+        self.toasts_overlay(&ctx, card_h);
+        self.resize_edges(&ctx);
+        self.fx.paint_cursor(&ctx, &self.settings.appearance.effects, &pal);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -1166,6 +1498,12 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.engine.shutdown(std::time::Duration::from_secs(4));
+        // The new process waits for this one to exit before it reads the settings
+        if let Some(exe) = self.relaunch.take()
+            && let Err(e) = crate::updater::relaunch(&exe)
+        {
+            eprintln!("ferrocut: could not start the updated version: {e}");
+        }
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

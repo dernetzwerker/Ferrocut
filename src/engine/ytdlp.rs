@@ -22,6 +22,17 @@ fn opt(name: &str, value: impl Into<OsString>) -> OsString {
     s
 }
 
+// Metadata probes issue only a handful of requests, so the standard shield skips request pacing
+// there; it added 0.5 s per request (several seconds on YouTube) before any preview appeared.
+// Downloads and the strong shield keep full pacing.
+pub fn probe_common_args(tools: &ToolStatus, ab: &AntiBot, shield: Shield) -> Vec<OsString> {
+    let mut a = common_args(tools, ab, shield);
+    if shield.level <= 1 {
+        a.retain(|x| !x.to_string_lossy().starts_with("--sleep-requests=") && !x.to_string_lossy().starts_with("--concurrent-fragments="));
+    }
+    a
+}
+
 pub fn common_args(tools: &ToolStatus, ab: &AntiBot, shield: Shield) -> Vec<OsString> {
     let mut a: Vec<OsString> = ["--ignore-config", "--no-color", "--encoding=utf-8", "--socket-timeout=30"]
         .map(OsString::from)
@@ -410,6 +421,16 @@ mod tests {
         );
         assert!(ErrorKind::BotCheck.escalatable());
         assert!(!ErrorKind::Unsupported.escalatable());
+    }
+
+    #[test]
+    fn probe_pacing_follows_shield() {
+        let tools = ToolStatus::default();
+        let ab = AntiBot::default();
+        let paced = |args: Vec<OsString>| args.iter().any(|a| a.to_string_lossy().starts_with("--sleep-requests="));
+        assert!(!paced(probe_common_args(&tools, &ab, Shield { level: 1, cookies: false })));
+        assert!(paced(probe_common_args(&tools, &ab, Shield { level: 2, cookies: false })));
+        assert!(paced(common_args(&tools, &ab, Shield { level: 1, cookies: false })));
     }
 
     #[test]

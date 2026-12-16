@@ -10,8 +10,10 @@ mod i18n;
 mod installer;
 mod media;
 mod settings;
+mod shell;
 mod tools;
 mod ui;
+mod updater;
 
 // Procedural window icon: solid accent square with a download arrow
 fn icon() -> egui::IconData {
@@ -50,6 +52,10 @@ fn icon() -> egui::IconData {
 }
 
 fn main() -> eframe::Result<()> {
+    // Version probe from the updater, or the first start after an update
+    if !updater::handle_startup_args() {
+        return Ok(());
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Ferrocut")

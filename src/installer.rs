@@ -29,6 +29,23 @@ impl Component {
             Self::Deno => "Deno",
         }
     }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::YtDlp => "yt-dlp",
+            Self::Ffmpeg => "ffmpeg",
+            Self::Deno => "deno",
+        }
+    }
+
+    // Arguments that make each program print its version and exit
+    fn version_args(self) -> &'static [&'static str] {
+        match self {
+            Self::YtDlp => &["--ignore-config", "--version"],
+            Self::Ffmpeg => &["-hide_banner", "-version"],
+            Self::Deno => &["--version"],
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -39,6 +56,7 @@ pub enum Stage {
     Verifying,
     Extracting,
     Done(String),
+    UpToDate(String),
     Failed(String),
     Unsupported(&'static str),
 }
@@ -64,12 +82,71 @@ struct Plan {
     label: String,
 }
 
+impl Plan {
+    fn outputs(&self) -> Vec<String> {
+        match &self.payload {
+            Payload::Binary(out) => vec![out.clone()],
+            Payload::Zip(picks) | Payload::TarXz(picks) => picks.iter().map(|(_, o)| o.clone()).collect(),
+        }
+    }
+}
+
+const MANIFEST: &str = "installed.json";
+
+// Records the checksum of the release asset each component was installed from
+fn read_manifest(bin: &Path) -> std::collections::BTreeMap<String, String> {
+    let Ok(file) = File::open(bin.join(MANIFEST)) else {
+        return Default::default();
+    };
+    let mut text = String::new();
+    if file.take(64 * 1024).read_to_string(&mut text).is_err() {
+        return Default::default();
+    }
+    let map: std::collections::BTreeMap<String, String> = serde_json::from_str(&text).unwrap_or_default();
+    map.into_iter().filter(|(_, v)| is_hex64(v)).collect()
+}
+
+fn write_manifest(bin: &Path, work: &Path, component: Component, sha256: &str) -> Result<(), String> {
+    let mut map = read_manifest(bin);
+    map.insert(component.key().to_string(), sha256.to_string());
+    let tmp = work.join(MANIFEST);
+    let json = serde_json::to_vec_pretty(&map).map_err(|e| e.to_string())?;
+    fs::write(&tmp, json).map_err(|e| e.to_string())?;
+    replace_file(&tmp, &bin.join(MANIFEST))
+}
+
+// Starts the program once so a broken or blocked binary is never reported as installed
+fn smoke_test(path: &Path, component: Component) -> Result<(), String> {
+    let out = crate::engine::proc::run_capture(path, component.version_args(), Duration::from_secs(120), 64 * 1024)
+        .map_err(|e| format!("the downloaded program does not start: {e}"))?;
+    if out.status.success() && !out.stdout.is_empty() {
+        Ok(())
+    } else {
+        Err("the downloaded program does not start".into())
+    }
+}
+
+// Windows can briefly lock a freshly written or just executed file (virus scanners), so renames are retried
+pub(crate) fn replace_file(from: &Path, to: &Path) -> Result<(), String> {
+    let mut last = String::new();
+    for attempt in 0..20 {
+        match fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(e) => last = e.to_string(),
+        }
+        if attempt < 19 {
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+    Err(format!("{}: {last}", to.display()))
+}
+
 // Release tags end up in URLs, so only plain tag characters are accepted
-fn valid_tag(tag: &str) -> bool {
+pub(crate) fn valid_tag(tag: &str) -> bool {
     !tag.is_empty() && tag.len() <= 64 && tag.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
 }
 
-fn is_hex64(s: &str) -> bool {
+pub(crate) fn is_hex64(s: &str) -> bool {
     s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit())
 }
 
@@ -92,7 +169,7 @@ pub fn first_hash(text: &str) -> Option<String> {
         .map(str::to_ascii_lowercase)
 }
 
-fn version_key(v: &str) -> Vec<u32> {
+pub(crate) fn version_key(v: &str) -> Vec<u32> {
     v.split('.').map(|p| p.parse().unwrap_or(0)).collect()
 }
 
@@ -225,7 +302,6 @@ fn plan(component: Component, proxy: Option<&str>) -> Result<Plan, Stage> {
     }
 }
 
-// Streams the asset to disk while hashing; the file is deleted unless the checksum matches
 fn download_verified(
     plan: &Plan,
     proxy: Option<&str>,
@@ -233,17 +309,34 @@ fn download_verified(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(Stage),
 ) -> Result<(), String> {
+    download_checked(&plan.url, &plan.sha256, proxy, dest, MAX_ARCHIVE, cancel, progress)
+}
+
+// Streams a file to `dest` (which must not exist yet) while hashing it. Fails, and leaves the
+// caller to delete the file, unless the SHA-256 matches `sha256` (lowercase hex).
+pub fn download_checked(
+    url: &str,
+    sha256: &str,
+    proxy: Option<&str>,
+    dest: &Path,
+    max_size: u64,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(Stage),
+) -> Result<(), String> {
+    if !is_hex64(sha256) {
+        return Err("checksum mismatch".into());
+    }
     let agent = direct::agent_with(proxy, None, true, 8);
-    let resp = agent.get(&plan.url).call().map_err(|e| e.to_string())?;
+    let resp = agent.get(url).call().map_err(|e| e.to_string())?;
     let total = resp
         .headers()
         .get("content-length")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<u64>().ok());
-    if total.is_some_and(|t| t > MAX_ARCHIVE) {
+    if total.is_some_and(|t| t > max_size) {
         return Err("download is unexpectedly large".into());
     }
-    let mut reader = resp.into_body().into_reader().take(MAX_ARCHIVE + 1);
+    let mut reader = resp.into_body().into_reader().take(max_size + 1);
     let mut file = BufWriter::new(crate::fsx::create_new(dest).map_err(|e| e.to_string())?);
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 256 * 1024];
@@ -260,7 +353,7 @@ fn download_verified(
         hasher.update(&buf[..n]);
         file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
         done += n as u64;
-        if done > MAX_ARCHIVE {
+        if done > max_size {
             return Err("download is unexpectedly large".into());
         }
         if last.elapsed() >= Duration::from_millis(150) {
@@ -271,7 +364,7 @@ fn download_verified(
     file.flush().map_err(|e| e.to_string())?;
     progress(Stage::Verifying);
     let got: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    if got != plan.sha256 {
+    if !got.eq_ignore_ascii_case(sha256) {
         return Err("checksum mismatch".into());
     }
     Ok(())
@@ -330,11 +423,13 @@ struct LimitedWriter<W: Write> {
 
 impl<W: Write> Write for LimitedWriter<W> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.written += buf.len() as u64;
-        if self.written > self.limit {
+        // Refuse before writing past the cap, and count only what the inner writer accepted
+        if self.written + buf.len() as u64 > self.limit {
             return Err(std::io::Error::other("archive expands beyond the size limit"));
         }
-        self.inner.write(buf)
+        let n = self.inner.write(buf)?;
+        self.written += n as u64;
+        Ok(n)
     }
     fn flush(&mut self) -> std::io::Result<()> {
         self.inner.flush()
@@ -379,7 +474,7 @@ pub fn extract_tar_xz(archive: &Path, picks: &[(String, String)], work: &Path) -
     }
 }
 
-fn make_executable(path: &Path) -> Result<(), String> {
+pub(crate) fn make_executable(path: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -402,7 +497,13 @@ pub fn install(component: Component, proxy: Option<&str>, cancel: &AtomicBool, p
     if let Err(e) = fs::create_dir_all(&bin) {
         return Stage::Failed(e.to_string());
     }
-    let work = bin.join(format!(".install-{}-{}", component.name().to_ascii_lowercase(), std::process::id()));
+    let outputs = plan.outputs();
+    let test_all = |dir: &Path| outputs.iter().try_for_each(|o| smoke_test(&dir.join(o), component));
+    // Same release asset already installed and still working: nothing to download
+    if read_manifest(&bin).get(component.key()) == Some(&plan.sha256) && test_all(&bin).is_ok() {
+        return Stage::UpToDate(plan.label);
+    }
+    let work = bin.join(format!(".install-{}-{}", component.key(), std::process::id()));
     let _ = fs::remove_dir_all(&work);
     if let Err(e) = fs::create_dir_all(&work) {
         return Stage::Failed(e.to_string());
@@ -421,12 +522,25 @@ pub fn install(component: Component, proxy: Option<&str>, cancel: &AtomicBool, p
                 extract_tar_xz(&archive, picks, &work)?
             }
         };
+        // Stage under the final names, test, and only then replace the old versions
+        let staged_dir = work.join("staged");
+        fs::create_dir_all(&staged_dir).map_err(|e| e.to_string())?;
+        let mut staged = Vec::new();
         for (tmp, out) in files {
-            make_executable(&tmp)?;
-            let target = bin.join(&out);
-            // rename replaces an older version atomically; it fails if that program is currently running
-            fs::rename(&tmp, &target).map_err(|e| format!("{}: {e}", target.display()))?;
+            let path = staged_dir.join(&out);
+            fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+            make_executable(&path)?;
+            staged.push((path, out));
         }
+        if cancel.load(Ordering::SeqCst) {
+            return Err("cancelled".into());
+        }
+        test_all(&staged_dir)?;
+        for (path, out) in &staged {
+            replace_file(path, &bin.join(out))?;
+        }
+        test_all(&bin)?;
+        write_manifest(&bin, &work, component, &plan.sha256)?;
         Ok(plan.label.clone())
     })();
     let _ = fs::remove_dir_all(&work);
@@ -436,9 +550,95 @@ pub fn install(component: Component, proxy: Option<&str>, cancel: &AtomicBool, p
     }
 }
 
+// A newer release of a tool that is already installed
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolUpdate {
+    pub component: Component,
+    pub latest: String,
+}
+
+fn is_numeric_version(v: &str) -> bool {
+    !v.is_empty() && v.split('.').all(|p| !p.is_empty() && p.len() <= 9 && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
+// The leading "9.1" of FFmpeg version strings such as "n9.1-36-g6a9927" or "7.1.1-full_build"
+fn ffmpeg_release_line(v: &str) -> Option<&str> {
+    let v = v.trim().strip_prefix('n').unwrap_or(v.trim());
+    let end = v.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(v.len());
+    let core = v[..end].trim_end_matches('.');
+    is_numeric_version(core).then_some(core)
+}
+
+// Compares the version a program reports with a release label. Only formats that map onto each
+// other reliably are compared; anything else counts as "not newer" so users are never nagged wrongly.
+pub fn version_newer(component: Component, latest: &str, installed: &str) -> bool {
+    let (latest, installed) = (latest.trim(), installed.trim());
+    match component {
+        // yt-dlp prints exactly its release tag, e.g. 2026.12.12 (nightlies add a fourth part)
+        Component::YtDlp => {
+            is_numeric_version(latest) && is_numeric_version(installed) && version_key(latest) > version_key(installed)
+        }
+        // BtbN rebuilds "latest" daily, so only a new release line (9.1 → 9.2) counts as an update
+        Component::Ffmpeg => match ffmpeg_release_line(installed) {
+            Some(cur) => is_numeric_version(latest) && version_key(latest) > version_key(cur),
+            None => false,
+        },
+        // Deno is compared through the install manifest instead
+        Component::Deno => false,
+    }
+}
+
+// Checks one tool against its latest release. `active` is the program in use and `version` what it
+// reported. FFmpeg and Deno are only checked when Ferrocut installed them; yt-dlp also when it came
+// from elsewhere and `allow_external` is set, because an outdated yt-dlp is the most common failure.
+pub fn check_update(
+    component: Component,
+    proxy: Option<&str>,
+    active: &Path,
+    version: Option<&str>,
+    allow_external: bool,
+) -> Option<ToolUpdate> {
+    let bin = managed_bin_dir()?;
+    let managed = active.starts_with(&bin);
+    let external_ok = allow_external && component == Component::YtDlp;
+    if !managed && !external_ok {
+        return None;
+    }
+    let plan = plan(component, proxy).ok()?;
+    let newer = match (component, version) {
+        (Component::Deno, _) => read_manifest(&bin)
+            .get(component.key())
+            .is_some_and(|sha| !sha.eq_ignore_ascii_case(&plan.sha256)),
+        (_, Some(v)) => version_newer(component, &plan.label, v),
+        (_, None) => false,
+    };
+    newer.then(|| ToolUpdate {
+        component,
+        latest: plan.label,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_versions_compare_safely() {
+        use Component::*;
+        assert!(version_newer(YtDlp, "2026.12.20", "2026.12.12"));
+        assert!(!version_newer(YtDlp, "2026.12.12", "2026.12.12"));
+        // A nightly build is newer than the stable tag
+        assert!(!version_newer(YtDlp, "2026.12.12", "2026.12.12.231508"));
+        assert!(!version_newer(YtDlp, "2026.12.20", "unknown"));
+        assert!(!version_newer(YtDlp, "", "2026.12.12"));
+        assert!(version_newer(Ffmpeg, "9.2", "n9.1-36-g6a9927"));
+        assert!(!version_newer(Ffmpeg, "9.1", "n9.1-36-g6a9927"));
+        assert!(!version_newer(Ffmpeg, "9.1", "9.1.1-full_build-www.gyan.dev"));
+        assert!(version_newer(Ffmpeg, "9.1", "7.1.1-full_build-www.gyan.dev"));
+        assert!(!version_newer(Ffmpeg, "9.1", "N-118000-g1234abcd"));
+        assert!(!version_newer(Ffmpeg, "master", "n9.1"));
+        assert!(!version_newer(Deno, "v9.9.9", "1.0.0"));
+    }
 
     #[test]
     fn parses_checksum_formats() {
@@ -552,6 +752,8 @@ mod real {
             return;
         }
         let cancel = AtomicBool::new(false);
+        let manifest = managed_bin_dir().unwrap().join(MANIFEST);
+        let _ = fs::remove_file(&manifest);
         for c in Component::ALL {
             let mut last = String::new();
             let stage = install(c, None, &cancel, &mut |s| {
@@ -576,6 +778,17 @@ mod real {
             assert!(out.status.success(), "{tool} does not run");
             eprintln!("{tool}: {}", String::from_utf8_lossy(&out.stdout).lines().next().unwrap_or(""));
         }
+        // A second run must recognise the installed release instead of downloading it again
+        for c in Component::ALL {
+            let stage = install(c, None, &cancel, &mut |s| {
+                assert!(!matches!(s, Stage::Downloading { .. }), "downloaded again")
+            });
+            assert!(matches!(stage, Stage::UpToDate(_)), "{} not recognised: {stage:?}", c.name());
+        }
+        // A damaged binary with a matching manifest entry must be replaced, not reported as current
+        fs::write(bin.join(exe("yt-dlp")), b"broken").unwrap();
+        let stage = install(Component::YtDlp, None, &cancel, &mut |_| {});
+        assert!(matches!(stage, Stage::Done(_)), "broken yt-dlp not reinstalled: {stage:?}");
         let leftovers: Vec<_> = fs::read_dir(&bin)
             .unwrap()
             .filter_map(|e| e.ok())
@@ -583,5 +796,25 @@ mod real {
             .filter(|n| n.to_string_lossy().starts_with('.'))
             .collect();
         assert!(leftovers.is_empty(), "work folders left behind: {leftovers:?}");
+    }
+}
+
+#[cfg(test)]
+mod manifest_tests {
+    use super::*;
+
+    #[test]
+    fn manifest_ignores_garbage_and_bad_hashes() {
+        let dir = std::env::temp_dir().join(format!("fc-manifest-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(MANIFEST), b"\xff not json").unwrap();
+        assert!(read_manifest(&dir).is_empty());
+        fs::write(dir.join(MANIFEST), r#"{"yt-dlp":"../../evil","deno":"ABCDEF"}"#).unwrap();
+        assert!(read_manifest(&dir).is_empty());
+        let good = "a".repeat(64);
+        fs::write(dir.join(MANIFEST), format!(r#"{{"ffmpeg":"{good}"}}"#)).unwrap();
+        assert_eq!(read_manifest(&dir).get("ffmpeg"), Some(&good));
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

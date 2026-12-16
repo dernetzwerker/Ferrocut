@@ -16,6 +16,7 @@ pub struct MediaInfo {
     pub uploader: Option<String>,
     pub duration: Option<f64>,
     pub thumbnail: Option<String>,
+    pub thumbnail_alt: Option<String>,
     pub extractor: String,
     pub is_live: bool,
     pub qualities: Vec<QualityOption>,
@@ -51,13 +52,15 @@ pub fn parse_ytdlp_json(bytes: &[u8]) -> Result<MediaInfo, String> {
     if !v.is_object() {
         return Err("invalid metadata".into());
     }
+    let (thumbnail, thumbnail_alt) = pick_thumbnails(&v);
     let mut info = MediaInfo {
         title: text(&v, "title", 300)
             .or_else(|| text(&v, "id", 100))
             .unwrap_or_else(|| "Untitled".into()),
         uploader: text(&v, "uploader", 120).or_else(|| text(&v, "channel", 120)),
         duration: num(&v, "duration").filter(|d| *d > 0.0),
-        thumbnail: pick_thumbnail(&v),
+        thumbnail,
+        thumbnail_alt,
         extractor: text(&v, "extractor_key", 60).unwrap_or_default(),
         is_live: v.get("is_live").and_then(Value::as_bool).unwrap_or(false)
             || v.get("live_status").and_then(Value::as_str) == Some("is_live"),
@@ -100,8 +103,12 @@ pub fn parse_ytdlp_json(bytes: &[u8]) -> Result<MediaInfo, String> {
         })
         .unwrap_or_default();
 
-    let formats = v.get("formats").and_then(Value::as_array).cloned().unwrap_or_default();
-    let usable: Vec<&Value> = formats
+    // Borrowed, not cloned: YouTube reports hundreds of formats and the JSON can be several MB
+    let usable: Vec<&Value> = v
+        .get("formats")
+        .and_then(Value::as_array)
+        .map(|a| a.as_slice())
+        .unwrap_or_default()
         .iter()
         .filter(|f| {
             let id = f.get("format_id").and_then(Value::as_str).unwrap_or("");
@@ -143,8 +150,29 @@ pub fn parse_ytdlp_json(bytes: &[u8]) -> Result<MediaInfo, String> {
     Ok(info)
 }
 
-fn pick_thumbnail(v: &Value) -> Option<String> {
-    let from_list = v.get("thumbnails").and_then(Value::as_array).and_then(|list| {
+fn web_url(raw: &str) -> Option<String> {
+    url::Url::parse(raw)
+        .ok()
+        .filter(|u| matches!(u.scheme(), "http" | "https"))
+        .map(|u| u.to_string())
+}
+
+// Returns (preferred, fallback). The preferred image is the smallest one that is still sharp in the
+// preview card, which is far quicker to fetch and decode than the 1280px+ default many sites report.
+fn pick_thumbnails(v: &Value) -> (Option<String>, Option<String>) {
+    let list = v.get("thumbnails").and_then(Value::as_array);
+    let small = list.and_then(|list| {
+        list.iter()
+            .filter_map(|t| {
+                let w = num(t, "width")?;
+                let h = num(t, "height")?;
+                let url = t.get("url").and_then(Value::as_str)?;
+                ((480.0..=1920.0).contains(&w) && h > 0.0).then_some((w, url))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .and_then(|(_, u)| web_url(u))
+    });
+    let from_list = list.and_then(|list| {
         list.iter()
             .filter(|t| {
                 let w = num(t, "width").unwrap_or(0.0);
@@ -152,13 +180,14 @@ fn pick_thumbnail(v: &Value) -> Option<String> {
             })
             .filter_map(|t| t.get("url").and_then(Value::as_str))
             .next_back()
-            .map(str::to_string)
+            .and_then(web_url)
     });
-    let url = text(v, "thumbnail", 2048).or(from_list)?;
-    url::Url::parse(&url)
-        .ok()
-        .filter(|u| matches!(u.scheme(), "http" | "https"))
-        .map(|u| u.to_string())
+    let main = text(v, "thumbnail", 2048).and_then(|u| web_url(&u)).or(from_list);
+    match (small, main) {
+        (Some(s), Some(m)) if s == m => (Some(s), None),
+        (Some(s), m) => (Some(s), m),
+        (None, m) => (m, None),
+    }
 }
 
 pub fn quality_label(q: &QualityOption) -> String {
@@ -212,6 +241,22 @@ mod tests {
         assert!(parse_ytdlp_json(b"not json").is_err());
         let info = parse_ytdlp_json(br#"{"title":"x","thumbnail":"file:///etc/passwd"}"#).unwrap();
         assert!(info.thumbnail.is_none());
+    }
+
+    #[test]
+    fn prefers_small_thumbnails() {
+        let info = parse_ytdlp_json(
+            br#"{"title":"x","thumbnail":"https://i.ytimg.com/vi/x/maxresdefault.webp","thumbnails":[
+                {"url":"https://i.ytimg.com/vi/x/default.jpg","width":120,"height":90},
+                {"url":"https://i.ytimg.com/vi/x/hqdefault.jpg","width":480,"height":360},
+                {"url":"https://i.ytimg.com/vi/x/maxresdefault.webp","width":1280,"height":720}]}"#,
+        )
+        .unwrap();
+        assert_eq!(info.thumbnail.as_deref(), Some("https://i.ytimg.com/vi/x/hqdefault.jpg"));
+        assert_eq!(info.thumbnail_alt.as_deref(), Some("https://i.ytimg.com/vi/x/maxresdefault.webp"));
+        let only_main = parse_ytdlp_json(br#"{"title":"x","thumbnail":"https://a.b/t.jpg"}"#).unwrap();
+        assert_eq!(only_main.thumbnail.as_deref(), Some("https://a.b/t.jpg"));
+        assert!(only_main.thumbnail_alt.is_none());
     }
 
     #[test]

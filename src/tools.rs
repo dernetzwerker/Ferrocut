@@ -108,49 +108,61 @@ fn ffmpeg_version(path: &Path) -> Option<String> {
     Some(v.chars().take(40).collect())
 }
 
+// The version probes start four separate processes (yt-dlp twice); they run in parallel because
+// link previews wait for this check, and a one-file yt-dlp build needs a second or two per start
 pub fn check(ytdlp_override: &str, ffmpeg_override: &str) -> ToolStatus {
     let mut status = ToolStatus::default();
-
-    if let Some(p) = find_binary("yt-dlp", ytdlp_override) {
-        status.ytdlp.version = version_of(&p, &["--ignore-config", "--version"]);
-        status.impersonate = run_capture(
-            &p,
-            ["--ignore-config", "--list-impersonate-targets"],
-            Duration::from_secs(25),
-            64 * 1024,
-        )
-        .map(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .lines()
-                .any(|l| l.contains("curl_cffi") && !l.contains("unavailable"))
-        })
-        .unwrap_or(false);
-        status.ytdlp.path = Some(p);
-    }
-
+    let ytdlp = find_binary("yt-dlp", ytdlp_override);
     let ffmpeg = find_binary("ffmpeg", ffmpeg_override);
-    if let Some(p) = ffmpeg {
-        status.ffmpeg.version = ffmpeg_version(&p);
+    let ffprobe = ffmpeg.as_ref().and_then(|p| {
         let sibling = p.with_file_name(exe_name("ffprobe"));
-        let probe = if is_executable(&sibling) {
+        if is_executable(&sibling) {
             Some(sibling)
         } else {
             find_binary("ffprobe", "")
-        };
-        if let Some(fp) = probe {
-            status.ffprobe.version = ffmpeg_version(&fp);
-            status.ffprobe.path = Some(fp);
         }
-        status.ffmpeg.path = Some(p);
-    }
+    });
 
-    // Preference order follows yt-dlp's EJS recommendation
-    for name in ["deno", "node", "qjs", "bun"] {
-        if let Some(p) = find_binary(name, "") {
-            status.js_runtime = Some((name.to_string(), p));
-            break;
+    std::thread::scope(|s| {
+        let yt_version = ytdlp
+            .as_ref()
+            .map(|p| s.spawn(move || version_of(p, &["--ignore-config", "--version"])));
+        let yt_impersonate = ytdlp.as_ref().map(|p| {
+            s.spawn(move || {
+                run_capture(
+                    p,
+                    ["--ignore-config", "--list-impersonate-targets"],
+                    Duration::from_secs(25),
+                    64 * 1024,
+                )
+                .map(|o| {
+                    String::from_utf8_lossy(&o.stdout)
+                        .lines()
+                        .any(|l| l.contains("curl_cffi") && !l.contains("unavailable"))
+                })
+                .unwrap_or(false)
+            })
+        });
+        let ff_version = ffmpeg.as_ref().map(|p| s.spawn(move || ffmpeg_version(p)));
+        let fp_version = ffprobe.as_ref().map(|p| s.spawn(move || ffmpeg_version(p)));
+
+        // Preference order follows yt-dlp's EJS recommendation
+        for name in ["deno", "node", "qjs", "bun"] {
+            if let Some(p) = find_binary(name, "") {
+                status.js_runtime = Some((name.to_string(), p));
+                break;
+            }
         }
-    }
+
+        status.ytdlp.version = yt_version.and_then(|h| h.join().ok()).flatten();
+        status.impersonate = yt_impersonate.and_then(|h| h.join().ok()).unwrap_or(false);
+        status.ffmpeg.version = ff_version.and_then(|h| h.join().ok()).flatten();
+        status.ffprobe.version = fp_version.and_then(|h| h.join().ok()).flatten();
+    });
+
+    status.ytdlp.path = ytdlp;
+    status.ffmpeg.path = ffmpeg.clone();
+    status.ffprobe.path = ffmpeg.and(ffprobe);
     status
 }
 

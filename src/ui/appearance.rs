@@ -385,7 +385,7 @@ impl App {
                     toast = Some(if ok {
                         (ToastKind::Success, t.theme_exported)
                     } else {
-                        (ToastKind::Error, t.theme_import_failed)
+                        (ToastKind::Error, t.theme_export_failed)
                     });
                 }
             });

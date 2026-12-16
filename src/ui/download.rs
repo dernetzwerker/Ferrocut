@@ -23,8 +23,10 @@ impl App {
         let edit_id = Id::unique("url-input");
         let focused = ctx.memory(|m| m.has_focus(edit_id));
         let border = if focused { pal.accent } else { pal.border };
-        Frame::new()
-            .fill(pal.card)
+        let focus_t = ctx.animate_bool_with_time(edit_id.with("glow"), focused, 0.2);
+        let glow_slot = ui.painter().add(egui::Shape::Noop);
+        let bar = Frame::new()
+            .fill(skin.surface(pal.card))
             .stroke(Stroke::new(if focused { 1.5 } else { 1.0 }, border))
             .corner_radius(skin.r(10))
             .inner_margin(Margin {
@@ -65,6 +67,9 @@ impl App {
                     });
                 });
             });
+        if let Some(s) = skin.glow_shape(bar.response.rect, skin.r(10), focus_t * 0.8) {
+            ui.painter().set(glow_slot, s);
+        }
 
         // Detection line
         ui.add_space(8.0);
@@ -240,7 +245,10 @@ impl App {
                         Some(tex) => {
                             let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
                             ui.painter().rect_filled(rect, skin.r(8), pal.elevated);
-                            egui::Image::new((tex.id(), size)).corner_radius(skin.r(8)).paint_at(ui, rect);
+                            egui::Image::new((tex.id(), size))
+                                .uv(cover_uv(tex.resolution_vec2(), size))
+                                .corner_radius(skin.r(8))
+                                .paint_at(ui, rect);
                         }
                         None if thumb_loading => w::skeleton(ui, &skin, size, 8),
                         None => {
@@ -458,6 +466,22 @@ impl App {
                 });
             });
         });
+    }
+}
+
+// Crops the texture to fill the frame without distortion (4:3 thumbnails lose their letterbox bars)
+fn cover_uv(tex: egui::Vec2, frame: egui::Vec2) -> egui::Rect {
+    let full = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+    if tex.x <= 0.0 || tex.y <= 0.0 || frame.x <= 0.0 || frame.y <= 0.0 {
+        return full;
+    }
+    let (ta, fa) = (tex.x / tex.y, frame.x / frame.y);
+    if ta > fa {
+        let f = fa / ta;
+        egui::Rect::from_min_max(egui::pos2((1.0 - f) / 2.0, 0.0), egui::pos2((1.0 + f) / 2.0, 1.0))
+    } else {
+        let f = ta / fa;
+        egui::Rect::from_min_max(egui::pos2(0.0, (1.0 - f) / 2.0), egui::pos2(1.0, (1.0 + f) / 2.0))
     }
 }
 

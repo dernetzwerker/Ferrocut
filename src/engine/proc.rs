@@ -202,22 +202,26 @@ pub fn run_streaming(
         handles.push(pump(err, tx.clone(), true));
     }
     drop(tx);
-    let mut tail: Vec<String> = Vec::new();
+    let mut tail: std::collections::VecDeque<String> = std::collections::VecDeque::with_capacity(60);
     for line in rx {
         if let Line::Err(s) = &line {
             if tail.len() >= 60 {
-                tail.remove(0);
+                tail.pop_front();
             }
-            tail.push(s.clone());
+            tail.push_back(s.clone());
         }
         on_line(&line);
     }
+    let tail: Vec<String> = tail.into();
     for h in handles {
         let _ = h.join();
     }
-    let status = proc_.wait_polling()?;
+    let status = proc_.wait_polling();
     *slot.lock().unwrap_or_else(|p| p.into_inner()) = None;
-    Ok(RunResult { status, stderr_tail: tail })
+    Ok(RunResult {
+        status: status?,
+        stderr_tail: tail,
+    })
 }
 
 pub struct Captured {
@@ -266,25 +270,31 @@ pub fn run_capture_cmd(
     let watchdog = {
         let p = proc_.clone();
         let flag = flag.clone();
+        // Returns true only if it actually had to terminate the process
         thread::spawn(move || {
             while started.elapsed() < timeout {
                 if flag.load(Ordering::SeqCst) {
-                    return;
+                    return false;
                 }
                 thread::sleep(Duration::from_millis(50));
             }
+            if flag.load(Ordering::SeqCst) || !matches!(p.try_wait(), Ok(None)) {
+                return false;
+            }
             p.kill_tree();
+            true
         })
     };
     let stdout = h_out.join().unwrap_or_default();
     let stderr = h_err.join().unwrap_or_default();
-    let status = proc_.wait_polling()?;
+    let status = proc_.wait_polling();
     flag.store(true, Ordering::SeqCst);
-    let _ = watchdog.join();
+    let timed_out = watchdog.join().unwrap_or(false);
     if let Some(slot) = slot {
         *slot.lock().unwrap_or_else(|p| p.into_inner()) = None;
     }
-    if started.elapsed() >= timeout {
+    let status = status?;
+    if timed_out {
         return Err(io::Error::new(io::ErrorKind::TimedOut, "process timed out"));
     }
     Ok(Captured { status, stdout, stderr })

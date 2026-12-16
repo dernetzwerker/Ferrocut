@@ -107,6 +107,20 @@ pub enum Event {
         stage: crate::installer::Stage,
     },
     InstallFinished,
+    UpdateCheck {
+        app: Result<crate::updater::Check, String>,
+        tools: Vec<crate::installer::ToolUpdate>,
+    },
+    SelfUpdate(crate::installer::Stage),
+    SelfUpdateFinished(Result<PathBuf, crate::updater::Fail>),
+}
+
+// One installed tool to compare against its latest release
+pub struct ToolProbe {
+    pub component: crate::installer::Component,
+    pub path: PathBuf,
+    pub version: Option<String>,
+    pub allow_external: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -205,6 +219,7 @@ enum TaskKey {
     Probe(u64),
     Aux(u64),
     Install,
+    SelfUpdate,
 }
 
 pub struct Engine {
@@ -353,6 +368,41 @@ impl Engine {
         self.cancel_key(TaskKey::Install);
     }
 
+    // Looks for a newer Ferrocut and newer tool releases; all requests run in parallel
+    pub fn check_updates(&self, tools: Vec<ToolProbe>, proxy: Option<String>) {
+        let key = TaskKey::Aux(self.aux_seq.fetch_add(1, Ordering::Relaxed));
+        self.spawn(key, "update-check", move |_, em| {
+            let proxy = proxy.as_deref();
+            let (app, tools) = thread::scope(|s| {
+                let app = s.spawn(|| crate::updater::check(proxy));
+                let handles: Vec<_> = tools
+                    .iter()
+                    .map(|t| {
+                        s.spawn(move || {
+                            crate::installer::check_update(t.component, proxy, &t.path, t.version.as_deref(), t.allow_external)
+                        })
+                    })
+                    .collect();
+                let found: Vec<_> = handles.into_iter().filter_map(|h| h.join().ok().flatten()).collect();
+                let app = app.join().unwrap_or_else(|_| Err("update check crashed".into()));
+                (app, found)
+            });
+            em.send(Event::UpdateCheck { app, tools });
+        });
+    }
+
+    pub fn self_update(&self, release: crate::updater::Release, proxy: Option<String>) {
+        self.spawn(TaskKey::SelfUpdate, "self-update", move |task, em| {
+            let mut report = |stage| em.send(Event::SelfUpdate(stage));
+            let result = crate::updater::install(&release, proxy.as_deref(), &task.cancel, &mut report);
+            em.send(Event::SelfUpdateFinished(result));
+        });
+    }
+
+    pub fn cancel_self_update(&self) {
+        self.cancel_key(TaskKey::SelfUpdate);
+    }
+
     pub fn cancel_probe(&self, req: u64) {
         self.cancel_key(TaskKey::Probe(req));
     }
@@ -366,13 +416,31 @@ impl Engine {
             if task.cancelled() {
                 return;
             }
-            let thumb = result.as_ref().ok().and_then(|(i, _)| i.thumbnail.clone());
+            let thumbs: Vec<String> = result
+                .as_ref()
+                .ok()
+                .map(|(i, _)| [i.thumbnail.clone(), i.thumbnail_alt.clone()].into_iter().flatten().collect())
+                .unwrap_or_default();
             em.send(Event::Probe { req, result });
-            if let Some(url) = thumb.filter(|u| is_public_http(u)) {
-                let image = direct::fetch_thumbnail(&url, cfg.proxy().as_deref());
-                if !task.cancelled() {
-                    em.send(Event::Thumb { req, image });
+            if thumbs.is_empty() {
+                return;
+            }
+            // The UI shows a placeholder until a Thumb event arrives, so one is always sent, even when
+            // every candidate is filtered out or fails
+            let candidates: Vec<String> = thumbs.into_iter().filter(|u| is_public_http(u)).collect();
+            let proxy = cfg.proxy();
+            let mut image = None;
+            for url in &candidates {
+                if task.cancelled() {
+                    return;
                 }
+                image = direct::fetch_thumbnail(url, proxy.as_deref());
+                if image.is_some() {
+                    break;
+                }
+            }
+            if !task.cancelled() {
+                em.send(Event::Thumb { req, image });
             }
         });
     }
@@ -510,7 +578,7 @@ fn probe_ytdlp(url: &str, cfg: &RunCfg, task: &Task) -> Result<(MediaInfo, Shiel
     let mut attempt = 0;
     loop {
         let mut cmd = proc::command(&bin);
-        cmd.args(ytdlp::common_args(&cfg.tools, ab, shield)).args(ytdlp::probe_args(url));
+        cmd.args(ytdlp::probe_common_args(&cfg.tools, ab, shield)).args(ytdlp::probe_args(url));
         let out = proc::run_capture_cmd(cmd, Duration::from_secs(150), 64 * 1024 * 1024, Some(&task.proc_slot));
         if task.cancelled() {
             return Err(Failure::other("cancelled"));

@@ -63,6 +63,8 @@ impl App {
 
         self.appearance_section(ui);
         ui.add_space(28.0);
+        self.effects_section(ui);
+        ui.add_space(28.0);
 
         // General
         group_title(ui, &skin, t.sec_general);
@@ -86,8 +88,7 @@ impl App {
                     self.settings.output_dir = dir;
                 }
                 if w::secondary_button(ui, &skin, t.open_folder, Some(Icon::Folder)).clicked() {
-                    let _ = std::fs::create_dir_all(&self.settings.output_dir);
-                    let _ = open::that_detached(&self.settings.output_dir);
+                    crate::shell::open_dir(&self.settings.output_dir);
                 }
             });
             w::divider(ui, &skin);
@@ -407,8 +408,19 @@ impl App {
                     if i > 0 {
                         w::divider(ui, &skin);
                     }
+                    let component = match i {
+                        0 => Some(crate::installer::Component::YtDlp),
+                        1 | 2 => Some(crate::installer::Component::Ffmpeg),
+                        _ => Some(crate::installer::Component::Deno),
+                    };
+                    let newer = component
+                        .and_then(|c| self.updates.tools.iter().find(|u| u.component == c))
+                        .map(|u| crate::fmt::clean_display(&u.latest, 24));
                     let desc = if ok { path } else { t.missing.to_string() };
                     row(ui, &skin, name, Some(&desc), |ui| {
+                        if ok && let Some(v) = &newer {
+                            w::tag(ui, &skin, &format!("↑ {v}"), None, Tone::Warning);
+                        }
                         let tone = match (ok, required) {
                             (true, _) => Tone::Success,
                             (false, false) => Tone::Warning,
@@ -474,7 +486,42 @@ impl App {
                     );
                 });
             });
-            ui.add_space(8.0);
+            w::divider(ui, &skin);
+            // Updates
+            let ctx = ui.ctx().clone();
+            let (status, col) = if self.updates.checking {
+                (t.upd_checking.to_string(), pal.dim)
+            } else if let Some(r) = &self.updates.app {
+                (t.upd_status_new.replace("{v}", &r.version), pal.accent)
+            } else if self.updates.restart.is_some() {
+                (t.upd_installed_ok.to_string(), pal.success)
+            } else if let Some(e) = &self.updates.check_error {
+                (t.upd_check_failed.replace("{e}", &crate::fmt::clean_display(e, 120)), pal.warning)
+            } else if self.updates.checked {
+                (t.upd_status_ok.to_string(), pal.success)
+            } else {
+                (String::new(), pal.dim)
+            };
+            row(ui, &skin, t.upd_auto, Some(t.upd_auto_desc), |ui| {
+                w::switch(ui, &skin, &mut self.settings.auto_update_check);
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let label = if self.updates.checking { t.upd_checking } else { t.upd_check_now };
+                if w::secondary_button(ui, &skin, label, Some(Icon::Retry)).clicked() && !self.updates.checking {
+                    self.check_updates(&ctx, true);
+                }
+                if self.updates.count() > 0
+                    && self.updates.dismissed
+                    && w::secondary_button(ui, &skin, t.upd_show, Some(Icon::Download)).clicked()
+                {
+                    self.updates.dismissed = false;
+                }
+                if !status.is_empty() {
+                    ui.add(egui::Label::new(RichText::new(status).font(font(12.5)).color(col)).wrap());
+                }
+            });
+            w::divider(ui, &skin);
             ui.add(egui::Label::new(RichText::new(t.about_text).color(pal.dim)).wrap());
             ui.add_space(4.0);
             ui.add(egui::Label::new(RichText::new(t.legal_note).font(font(12.5)).color(pal.faint)).wrap());
@@ -490,7 +537,7 @@ pub fn install_progress(ui: &mut Ui, skin: &Skin, t: &Tr, st: &crate::app::Insta
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
             match stage {
-                Stage::Done(_) => icons::paint(ui.painter(), r, Icon::Check, pal.success),
+                Stage::Done(_) | Stage::UpToDate(_) => icons::paint(ui.painter(), r, Icon::Check, pal.success),
                 Stage::Waiting => icons::paint(ui.painter(), r, Icon::Clock, pal.faint),
                 Stage::Failed(_) => icons::paint(ui.painter(), r, Icon::Alert, pal.danger),
                 Stage::Unsupported(_) => icons::paint(ui.painter(), r, Icon::Alert, pal.warning),
@@ -510,7 +557,8 @@ pub fn install_progress(ui: &mut Ui, skin: &Skin, t: &Tr, st: &crate::app::Insta
                 Stage::Verifying => (t.inst_verifying.to_string(), pal.dim),
                 Stage::Extracting => (t.inst_extracting.to_string(), pal.dim),
                 Stage::Done(v) => (t.inst_done.replace("{v}", v), pal.success),
-                Stage::Failed(e) if e.contains("checksum") => (t.inst_checksum.to_string(), pal.danger),
+                Stage::UpToDate(v) => (t.inst_uptodate.replace("{v}", v), pal.dim),
+                Stage::Failed(e) if e == "checksum mismatch" => (t.inst_checksum.to_string(), pal.danger),
                 Stage::Failed(e) => (format!("{}: {}", t.inst_failed, crate::fmt::clean_display(e, 160)), pal.danger),
                 Stage::Unsupported(cmd) => (t.inst_unsupported.replace("{cmd}", cmd), pal.warning),
             };

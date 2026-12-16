@@ -136,6 +136,120 @@ impl ThemePreset {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TitleBar {
+    Native,
+    MacOs,
+    Linux,
+    Windows,
+}
+
+impl TitleBar {
+    pub const ALL: [Self; 4] = [Self::Native, Self::MacOs, Self::Linux, Self::Windows];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CursorStyle {
+    System,
+    Dot,
+    Ring,
+    RingDot,
+    Crosshair,
+}
+
+impl CursorStyle {
+    pub const ALL: [Self; 5] = [Self::System, Self::Dot, Self::Ring, Self::RingDot, Self::Crosshair];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Backdrop {
+    None,
+    Rain,
+    Snow,
+    Grid,
+    Threads,
+}
+
+impl Backdrop {
+    pub const ALL: [Self; 5] = [Self::None, Self::Rain, Self::Snow, Self::Grid, Self::Threads];
+}
+
+// Window chrome, pointer and ambient effects. Colors set to None follow the accent color.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Effects {
+    pub title_bar: TitleBar,
+    pub cursor: CursorStyle,
+    pub cursor_color: Option<Rgb>,
+    pub cursor_size: f32,
+    pub cursor_trail: bool,
+    pub spotlight: bool,
+    pub spotlight_color: Option<Rgb>,
+    pub spotlight_strength: f32,
+    pub spotlight_radius: f32,
+    pub glow: bool,
+    pub glow_color: Option<Rgb>,
+    pub glow_strength: f32,
+    pub glow_size: f32,
+    pub backdrop: Backdrop,
+    pub backdrop_color: Option<Rgb>,
+    pub backdrop_density: f32,
+    pub backdrop_speed: f32,
+    pub backdrop_opacity: f32,
+    pub backdrop_interact: f32,
+    pub grid_size: f32,
+    // Threads backdrop: true = threads cling to the pointer, false = they are pushed away
+    pub threads_stick: bool,
+    pub surface_opacity: f32,
+}
+
+impl Default for Effects {
+    fn default() -> Self {
+        Self {
+            title_bar: TitleBar::Native,
+            cursor: CursorStyle::System,
+            cursor_color: None,
+            cursor_size: 1.0,
+            cursor_trail: true,
+            spotlight: false,
+            spotlight_color: None,
+            spotlight_strength: 0.35,
+            spotlight_radius: 320.0,
+            glow: false,
+            glow_color: None,
+            glow_strength: 0.5,
+            glow_size: 18.0,
+            backdrop: Backdrop::None,
+            backdrop_color: None,
+            backdrop_density: 1.0,
+            backdrop_speed: 1.0,
+            backdrop_opacity: 0.5,
+            backdrop_interact: 0.6,
+            grid_size: 40.0,
+            threads_stick: true,
+            surface_opacity: 0.82,
+        }
+    }
+}
+
+impl Effects {
+    pub fn sanitize(&mut self) {
+        let c = |v: f32, lo: f32, hi: f32, d: f32| if v.is_finite() { v.clamp(lo, hi) } else { d };
+        let d = Self::default();
+        self.cursor_size = c(self.cursor_size, 0.5, 2.5, d.cursor_size);
+        self.spotlight_strength = c(self.spotlight_strength, 0.0, 1.0, d.spotlight_strength);
+        self.spotlight_radius = c(self.spotlight_radius, 80.0, 900.0, d.spotlight_radius);
+        self.glow_strength = c(self.glow_strength, 0.0, 1.0, d.glow_strength);
+        self.glow_size = c(self.glow_size, 4.0, 48.0, d.glow_size);
+        self.backdrop_density = c(self.backdrop_density, 0.1, 3.0, d.backdrop_density);
+        self.backdrop_speed = c(self.backdrop_speed, 0.1, 3.0, d.backdrop_speed);
+        self.backdrop_opacity = c(self.backdrop_opacity, 0.05, 1.0, d.backdrop_opacity);
+        self.backdrop_interact = c(self.backdrop_interact, 0.0, 1.0, d.backdrop_interact);
+        self.grid_size = c(self.grid_size, 16.0, 120.0, d.grid_size);
+        self.surface_opacity = c(self.surface_opacity, 0.3, 1.0, d.surface_opacity);
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Appearance {
@@ -148,6 +262,7 @@ pub struct Appearance {
     pub ui_scale: f32,
     pub font: FontChoice,
     pub reduce_motion: bool,
+    pub effects: Effects,
 }
 
 impl Default for Appearance {
@@ -162,6 +277,7 @@ impl Default for Appearance {
             ui_scale: 1.0,
             font: FontChoice::Inter,
             reduce_motion: false,
+            effects: Effects::default(),
         }
     }
 }
@@ -186,6 +302,7 @@ impl Appearance {
         let finite = |v: f32, d: f32| if v.is_finite() { v } else { d };
         self.radius = finite(self.radius, 1.0).clamp(0.0, 2.0);
         self.ui_scale = finite(self.ui_scale, 1.0).clamp(0.75, 1.75);
+        self.effects.sanitize();
     }
 }
 
@@ -391,6 +508,8 @@ pub struct Settings {
     pub antibot: AntiBot,
     pub ytdlp_path: String,
     pub ffmpeg_path: String,
+    // Looks for new Ferrocut and tool versions on start; nothing is installed without a click
+    pub auto_update_check: bool,
 }
 
 impl Default for Settings {
@@ -410,6 +529,7 @@ impl Default for Settings {
             antibot: AntiBot::default(),
             ytdlp_path: String::new(),
             ffmpeg_path: String::new(),
+            auto_update_check: true,
         }
     }
 }

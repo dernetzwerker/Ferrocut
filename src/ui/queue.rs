@@ -45,8 +45,7 @@ impl App {
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if w::secondary_button(ui, &skin, t.open_folder, Some(Icon::Folder)).clicked() {
-                    let _ = std::fs::create_dir_all(&self.settings.output_dir);
-                    let _ = open::that_detached(&self.settings.output_dir);
+                    crate::shell::open_dir(&self.settings.output_dir);
                 }
                 if finished > 0 && w::secondary_button(ui, &skin, t.clear_finished, None).clicked() {
                     self.jobs.retain(|j| matches!(j.state, JobState::Queued | JobState::Running));
@@ -78,21 +77,14 @@ impl App {
                 Action::Remove(id) => self.jobs.retain(|j| j.id != id),
                 Action::Trim(p) => self.open_in_editor(p),
                 Action::Open(p) => {
-                    // Only media files are handed to the system opener; anything else just reveals its folder
-                    let target = if crate::fsx::is_media_ext(&crate::fsx::ext_of(&p)) {
-                        Some(p.as_path())
+                    // Only existing media files are handed to the system opener; anything else is shown in its folder
+                    if p.is_file() && crate::fsx::is_media_ext(&crate::fsx::ext_of(&p)) {
+                        crate::shell::open_file(&p);
                     } else {
-                        p.parent()
-                    };
-                    if let Some(t) = target {
-                        let _ = open::that_detached(t);
+                        crate::shell::reveal(&p);
                     }
                 }
-                Action::Reveal(p) => {
-                    if let Some(dir) = p.parent() {
-                        let _ = open::that_detached(dir);
-                    }
-                }
+                Action::Reveal(p) => crate::shell::reveal(&p),
             }
         }
     }
@@ -214,8 +206,8 @@ fn job_row(ui: &mut Ui, skin: &Skin, app: &App, job: &Job, actions: &mut Vec<Act
         }
         JobState::Done => {
             ui.add_space(4.0);
-            for f in &job.files {
-                let size = std::fs::metadata(f).map(|m| format_bytes(m.len())).unwrap_or_default();
+            for (i, f) in job.files.iter().enumerate() {
+                let size = job.sizes.get(i).cloned().unwrap_or_default();
                 let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 ui.horizontal(|ui| {
                     ui.add_space(indent);

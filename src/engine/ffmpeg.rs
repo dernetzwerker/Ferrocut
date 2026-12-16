@@ -131,7 +131,23 @@ pub fn frame_args(input: &Path, at: f64) -> Vec<OsString> {
     a.push(file_arg(input));
     push(
         &mut a,
-        &["-frames:v", "1", "-vf", "scale=480:-2", "-f", "image2pipe", "-c:v", "png", "pipe:1"],
+        // No audio/subtitle/data decoding and the fastest PNG compression: the frame is decoded right away
+        &[
+            "-an",
+            "-sn",
+            "-dn",
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale=480:-2",
+            "-f",
+            "image2pipe",
+            "-c:v",
+            "png",
+            "-compression_level",
+            "1",
+            "pipe:1",
+        ],
     );
     a
 }
@@ -178,7 +194,7 @@ pub fn parse_probe(bytes: &[u8]) -> Option<ProbeResult> {
         .pointer("/format/duration")
         .and_then(|d| d.as_str().and_then(|s| s.parse::<f64>().ok()).or_else(|| d.as_f64()))
         .filter(|d| d.is_finite() && *d > 0.0);
-    let streams = v.get("streams").and_then(|s| s.as_array()).cloned().unwrap_or_default();
+    let streams = v.get("streams").and_then(|s| s.as_array()).map(Vec::as_slice).unwrap_or_default();
     let kind = |k: &str| streams.iter().any(|s| s.get("codec_type").and_then(|c| c.as_str()) == Some(k));
     Some(ProbeResult {
         duration,
