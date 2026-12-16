@@ -53,7 +53,7 @@ New **Settings → Window & effects** section. Every option has a live preview c
 - All effects are off by default, and the app looks exactly like 1.0.1 until you turn them on.
 - Animated backgrounds pause when *Reduce motion* is on. While the window is in the background, they redraw at a lower rate.
 
-## 1.0.1 - 2026-12-16
+## 1.0.1 - 2026-12-15
 
 ### Fixed
 
