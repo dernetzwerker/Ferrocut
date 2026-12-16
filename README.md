@@ -2,6 +2,10 @@
 
 # ✂ Ferrocut
 
+
+https://github.com/user-attachments/assets/9a3f5f7f-5b84-4b1f-9a0b-91cd0339584f
+
+
 **Grab · Trim · Keep**
 
 A fast, native video downloader with a built-in cutter, written in Rust.<br>
