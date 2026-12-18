@@ -4,6 +4,18 @@ All notable changes to Ferrocut are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
 
+## 1.2.1 - 2026-12-18
+
+### Changed
+
+- Dependencies updated: egui/eframe 0.38.1, zip 9.9, dirs 7 and smaller patch releases.
+- The minimum Rust version is now stated correctly as 1.95 (egui 0.38 already required it).
+- Releases are now built and published by GitHub Actions from the version tag. The Windows program is uploaded as `ferrocut-X.Y.Z-windows-x64.exe` together with a `SHA256SUMS` file, and the build checks that the program reports the tagged version.
+
+### Fixed
+
+- The 1.1.0 download reported itself as version 1.2.0 internally, so the updater could not offer a 1.2.0 release to it. This release is numbered 1.2.1 so that every installed version is offered the update.
+
 ## 1.1.0 - 2026-12-16
 
 ### Added
