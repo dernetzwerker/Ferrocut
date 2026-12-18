@@ -213,7 +213,7 @@ FFmpeg is only reported when a new release line is out (e.g. 7.1 → 7.2), not f
 <br>
 
 1. Raise the version in `Cargo.toml` and `assets/windows/ferrocut.rc`, run `cargo build` so `Cargo.lock` follows, and add a section `## X.Y.Z - <date>` to `CHANGELOG.md`.
-2. Commit, then push a tag `vX.Y.Z` (e.g. `git tag v1.2.1 && git push origin v1.2.1`).
+2. Commit to `main`, then start the release: either open *Actions → Release → Run workflow* on `main` (the version is read from `Cargo.toml` and the tag is created for you), or push a tag `vX.Y.Z` (e.g. `git tag v1.2.1 && git push origin v1.2.1`).
 3. The *Release* workflow tests and builds the Windows program, checks that it reports the tagged version, and publishes the release with `ferrocut-X.Y.Z-windows-x64.exe`, a `SHA256SUMS` file and the changelog section as notes. It stops if tag, `Cargo.toml`, `ferrocut.rc` and changelog don't agree.
 
 GitHub adds the SHA-256 checksum on its own, and every installed Ferrocut with the self-updater offers the update.
