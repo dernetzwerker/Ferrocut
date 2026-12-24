@@ -2,6 +2,7 @@
 
 pub mod direct;
 pub mod ffmpeg;
+pub mod player;
 pub mod proc;
 pub mod ytdlp;
 
@@ -194,6 +195,24 @@ pub struct RunCfg {
 impl RunCfg {
     fn proxy(&self) -> Option<String> {
         validate_proxy(&self.settings.antibot.proxy).ok().flatten()
+    }
+
+    // The proxy for FFmpeg and ffprobe. They only support http:// proxies and silently connect
+    // directly with any other kind, so that is an error instead of a leaked address.
+    pub fn ffmpeg_proxy(&self) -> Result<Option<String>, String> {
+        match self.proxy() {
+            Some(p) if !p.to_ascii_lowercase().starts_with("http://") => Err("FFmpeg only supports http:// proxies".into()),
+            p => Ok(p),
+        }
+    }
+
+    // A command that connects to the internet by itself
+    fn remote_command(&self, program: &Path) -> Result<std::process::Command, String> {
+        let mut cmd = proc::command(program);
+        if let Some(p) = self.ffmpeg_proxy()? {
+            cmd.env("http_proxy", p);
+        }
+        Ok(cmd)
     }
 }
 
@@ -536,17 +555,16 @@ fn probe_direct(url: &str, cfg: &RunCfg) -> Result<(MediaInfo, Shield), Failure>
         ..Default::default()
     };
     // ffprobe reads only the container header to learn the duration
-    if let Some(fp) = &cfg.tools.ffprobe.path {
-        let mut cmd = proc::command(fp);
+    if let Some(fp) = &cfg.tools.ffprobe.path
+        && let Ok(mut cmd) = cfg.remote_command(fp)
+    {
         cmd.args(ffmpeg::probe_args(&ffmpeg::Input::Remote(url)));
-        if let Some(p) = cfg.proxy().filter(|p| p.starts_with("http")) {
-            cmd.env("http_proxy", p);
-        }
         if let Ok(out) = proc::run_capture_cmd(cmd, Duration::from_secs(30), 1024 * 1024, None)
             && let Some(p) = ffmpeg::parse_probe(&out.stdout)
         {
             info.duration = p.duration;
             info.audio_only_source = p.has_audio && !p.has_video;
+            info.has_audio = p.has_audio;
         }
     }
     Ok((info, initial_shield(&cfg.settings.antibot)))
@@ -555,11 +573,8 @@ fn probe_direct(url: &str, cfg: &RunCfg) -> Result<(MediaInfo, Shield), Failure>
 // Generic pages and HLS/DASH manifests often lack a duration; ffprobe reads it from the media itself
 fn remote_duration(url: &str, headers: &[(String, String)], cfg: &RunCfg) -> Option<f64> {
     let fp = cfg.tools.ffprobe.path.as_ref()?;
-    let mut cmd = proc::command(fp);
+    let mut cmd = cfg.remote_command(fp).ok()?;
     cmd.args(ffmpeg::probe_args_with_headers(&ffmpeg::Input::Remote(url), headers));
-    if let Some(p) = cfg.proxy().filter(|p| p.starts_with("http")) {
-        cmd.env("http_proxy", p);
-    }
     let out = proc::run_capture_cmd(cmd, Duration::from_secs(30), 1024 * 1024, None).ok()?;
     ffmpeg::parse_probe(&out.stdout)?.duration
 }
@@ -664,6 +679,17 @@ impl Tracker {
     }
 }
 
+// Retried, because a preview or a virus scanner can still hold the file for a moment
+fn remove_original(path: &Path) -> std::io::Result<()> {
+    for _ in 0..12 {
+        if fs::remove_file(path).is_ok() {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+    fs::remove_file(path)
+}
+
 fn run_job(id: u64, spec: &JobSpec, cfg: &RunCfg, task: &Task, em: &Emitter) -> Result<Vec<PathBuf>, Failure> {
     let out_dir = cfg.settings.output_dir.clone();
     match &spec.kind {
@@ -671,7 +697,7 @@ fn run_job(id: u64, spec: &JobSpec, cfg: &RunCfg, task: &Task, em: &Emitter) -> 
             let target = crate::fsx::clip_target(input, trim.start, trim.end, None);
             let clip = cut(id, &ffmpeg::Input::Local(input), &target, trim, cfg, task, em)?;
             if !trim.keep_full && clip.is_file() && clip != *input {
-                fs::remove_file(input).map_err(|e| Failure::other(format!("clip saved, but the original could not be removed: {e}")))?;
+                remove_original(input).map_err(|e| Failure::other(format!("clip saved, but the original could not be removed: {e}")))?;
             }
             Ok(vec![clip])
         }
@@ -902,6 +928,10 @@ fn cut(id: u64, input: &ffmpeg::Input, target: &Path, t: &TrimSpec, cfg: &RunCfg
     if !(t.end > t.start && t.start >= 0.0) {
         return Err(Failure::other("invalid cut range"));
     }
+    let mut cmd = match input {
+        ffmpeg::Input::Local(_) => proc::command(&ff),
+        ffmpeg::Input::Remote(_) => cfg.remote_command(&ff).map_err(|e| Failure::new(ErrorKind::Network, e))?,
+    };
     em.job(id, JobUpdate::Stage(Stage::Cutting));
     // ffmpeg writes to a private name. Two equal cuts running side by side would otherwise pick the
     // same target, and the one that fails would delete the finished clip of the other.
@@ -909,11 +939,7 @@ fn cut(id: u64, input: &ffmpeg::Input, target: &Path, t: &TrimSpec, cfg: &RunCfg
     let ext = crate::fsx::ext_of(target);
     let work = dir.join(format!(".ferrocut-cut-{}-{id}.{ext}", std::process::id()));
     let _ = fs::remove_file(&work);
-    let mut cmd = proc::command(&ff);
     cmd.args(ffmpeg::cut_args(input, &work, t.start, t.end, t.precise));
-    if let (ffmpeg::Input::Remote(_), Some(p)) = (input, cfg.proxy().filter(|p| p.starts_with("http"))) {
-        cmd.env("http_proxy", p);
-    }
     let span = (t.end - t.start).max(0.05);
     let mut last = Instant::now() - Duration::from_secs(1);
     let result = proc::run_streaming(cmd, &task.cancel, &task.proc_slot, |line| {
@@ -995,6 +1021,26 @@ mod tests {
         assert!(next_shield(&ab, s1, ErrorKind::BotCheck, 3).is_none());
         ab.auto_escalate = false;
         assert!(next_shield(&ab, s0, ErrorKind::BotCheck, 0).is_none());
+    }
+
+    #[test]
+    fn ffmpeg_never_bypasses_the_proxy() {
+        let cfg = |proxy: &str| {
+            let mut settings = Settings::default();
+            settings.antibot.proxy = proxy.into();
+            RunCfg {
+                settings,
+                tools: Arc::default(),
+            }
+        };
+        assert_eq!(cfg("").ffmpeg_proxy(), Ok(None));
+        assert_eq!(
+            cfg("http://127.0.0.1:8080").ffmpeg_proxy(),
+            Ok(Some("http://127.0.0.1:8080".into()))
+        );
+        for p in ["socks5://127.0.0.1:1080", "https://127.0.0.1:8080"] {
+            assert!(cfg(p).remote_command(Path::new("ffmpeg")).is_err(), "{p}");
+        }
     }
 
     #[test]

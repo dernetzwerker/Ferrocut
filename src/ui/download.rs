@@ -6,6 +6,7 @@ use crate::fmt::{format_bytes, format_time, parse_time};
 use crate::media::quality_label;
 use crate::settings::{AudioFormat, Quality, VideoContainer};
 use crate::ui::icons::{self, Icon};
+use crate::ui::preview::Owner;
 use crate::ui::theme::{font, font_bold, mono};
 use crate::ui::widgets::{self as w, Skin, Tone};
 use egui::{Frame, Id, Margin, RichText, Sense, Stroke, Ui, vec2};
@@ -408,6 +409,16 @@ impl App {
                             ui.add_space(18.0);
                             w::toggle(ui, &skin, &mut self.trim.keep_full, t.keep_full).on_hover_text(t.keep_full_tip);
                         });
+                        ui.add_space(6.0);
+                        let ffmpeg_ok = self.tools.as_ref().is_some_and(|ts| ts.ffmpeg.ok());
+                        ui.add_enabled_ui(ffmpeg_ok && self.trim.end > self.trim.start, |ui| {
+                            let button = w::secondary_button(ui, &skin, t.pv_show, Some(Icon::Play));
+                            if button.on_hover_text(t.pv_tip).clicked() {
+                                self.preview_download_clip(&ctx);
+                            }
+                        });
+                        let trim = self.trim.clone();
+                        self.preview_panel(ui, Owner::Download(req), &trim);
                         ui.add_space(2.0);
                         w::hint(
                             ui,

@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- **Clip preview.** Watch and listen to the selected section before saving it, in the editor and on the download page, with pause, seeking and volume.
 - **Five more languages:** Italian, Dutch, Polish, Portuguese (Brazil) and Turkish, ten in total.
 - **Automatic language.** Ferrocut follows the system language on every start and checks the whole list of preferred languages, not only the first one. A language picked by hand stays.
 - Every language is shown with its country flag.
@@ -20,6 +21,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- SOCKS proxies were accepted in the settings, but direct downloads and updates failed with them.
+- FFmpeg ignored SOCKS and HTTPS proxies and connected directly. It cannot use them, so Ferrocut now stops with a message instead of going around the proxy.
+- Cuts of `.weba` files always failed, and fast cuts of FLAC files kept showing the length of the original.
+- Fast cuts of audio files could start several seconds too early.
+- Music files with a cover image were treated as videos.
+- *Delete original* gave up at once when another program held the file for a moment.
+- File names from the server were cut off at a semicolon.
 - Two equal cuts running at the same time could delete each other's finished clip.
 - Cancelling a direct download or an installation did nothing while the server was silent. It now stops at once, and a connection without data for 60 seconds counts as failed.
 - Downloads could fail at the very last step when a virus scanner held the new file for a moment.

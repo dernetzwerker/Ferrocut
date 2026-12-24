@@ -512,6 +512,8 @@ pub struct Settings {
     pub ffmpeg_path: String,
     // Looks for new Ferrocut and tool versions on start; nothing is installed without a click
     pub auto_update_check: bool,
+    // 0.0 to 1.0
+    pub preview_volume: f32,
 }
 
 impl Default for Settings {
@@ -533,6 +535,7 @@ impl Default for Settings {
             ytdlp_path: String::new(),
             ffmpeg_path: String::new(),
             auto_update_check: true,
+            preview_volume: 0.8,
         }
     }
 }
@@ -573,6 +576,11 @@ impl Settings {
     pub fn sanitize(&mut self) {
         self.appearance.sanitize();
         self.max_parallel = self.max_parallel.clamp(1, 6);
+        self.preview_volume = if self.preview_volume.is_finite() {
+            self.preview_volume.clamp(0.0, 1.0)
+        } else {
+            0.8
+        };
         if !self.output_dir.is_absolute() {
             self.output_dir = default_output_dir();
         }
@@ -592,6 +600,10 @@ pub fn validate_proxy(input: &str) -> Result<Option<String>, ()> {
     }
     let url = url::Url::parse(s).map_err(|_| ())?;
     if !matches!(url.scheme(), "http" | "https" | "socks4" | "socks4a" | "socks5" | "socks5h") || url.host_str().is_none() {
+        return Err(());
+    }
+    // Downloads would otherwise ignore a proxy they cannot parse and connect directly
+    if ureq::Proxy::new(s).is_err() {
         return Err(());
     }
     Ok(Some(s.to_string()))

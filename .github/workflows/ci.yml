@@ -22,6 +22,9 @@ jobs:
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
+      - name: ALSA headers (sound output of the clip preview)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       - name: Format
         if: runner.os == 'Linux'
         run: cargo fmt --check

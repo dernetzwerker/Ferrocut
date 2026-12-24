@@ -14,6 +14,8 @@ pub enum Icon {
     Close,
     Folder,
     Play,
+    Pause,
+    Volume,
     Retry,
     Check,
     Alert,
@@ -119,6 +121,17 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 color,
                 Stroke::NONE,
             ));
+        }
+        Icon::Pause => {
+            for x in [4.0, 9.5] {
+                p.rect_filled(Rect::from_min_max(g.p(x, 3.0), g.p(x + 2.8, 13.0)), 0.8 * g.scale, color);
+            }
+        }
+        Icon::Volume => {
+            poly(&[(2.0, 6.0), (4.6, 6.0), (8.0, 3.0), (8.0, 13.0), (4.6, 10.0), (2.0, 10.0)], true);
+            for r in [2.8, 5.4] {
+                p.add(PathShape::line(arc(&g, 8.2, 8.0, r, -PI / 4.0, PI / 4.0, 10), s));
+            }
         }
         Icon::Retry => {
             let pts = arc(&g, 8.0, 8.5, 5.0, -PI * 0.35, PI * 1.45, 24);

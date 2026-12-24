@@ -1,5 +1,6 @@
 // Media metadata as reported by yt-dlp, ffprobe or an HTTP HEAD request
 
+use crate::engine::player::{Media, Track};
 use crate::fmt::clean_display;
 use serde_json::Value;
 
@@ -26,6 +27,8 @@ pub struct MediaInfo {
     pub audio_only_source: bool,
     pub media_url: Option<String>,
     pub http_headers: Vec<(String, String)>,
+    // What the clip preview can play, best choice first
+    pub previews: Vec<Media>,
 }
 
 fn num(v: &Value, key: &str) -> Option<f64> {
@@ -85,23 +88,7 @@ pub fn parse_ytdlp_json(bytes: &[u8]) -> Result<MediaInfo, String> {
         .and_then(|u| url::Url::parse(u).ok())
         .filter(|u| matches!(u.scheme(), "http" | "https"))
         .map(|u| u.to_string());
-    info.http_headers = v
-        .get("http_headers")
-        .and_then(Value::as_object)
-        .map(|m| {
-            m.iter()
-                .filter_map(|(k, val)| Some((k.clone(), val.as_str()?.to_string())))
-                .filter(|(k, val)| {
-                    !k.is_empty()
-                        && k.len() < 64
-                        && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-                        && val.len() < 1024
-                        && !val.chars().any(|c| c.is_control())
-                })
-                .take(16)
-                .collect()
-        })
-        .unwrap_or_default();
+    info.http_headers = headers_of(&v);
 
     // Borrowed, not cloned: YouTube reports hundreds of formats and the JSON can be several MB
     let usable: Vec<&Value> = v
@@ -147,7 +134,92 @@ pub fn parse_ytdlp_json(bytes: &[u8]) -> Result<MediaInfo, String> {
     by_height.truncate(10);
     info.audio_only_source = by_height.is_empty() && info.has_audio && !usable.is_empty();
     info.qualities = by_height;
+    info.previews = pick_previews(&usable);
+    if info.previews.is_empty()
+        && let Some(url) = &info.media_url
+    {
+        let track = Track::Url {
+            url: url.clone(),
+            headers: info.http_headers.clone(),
+        };
+        info.previews.push(Media {
+            video: (!info.audio_only_source).then(|| track.clone()),
+            audio: Some(track),
+        });
+    }
     Ok(info)
+}
+
+// Only names and values that cannot smuggle in further header lines
+fn headers_of(v: &Value) -> Vec<(String, String)> {
+    v.get("http_headers")
+        .and_then(Value::as_object)
+        .map(|m| {
+            m.iter()
+                .filter_map(|(k, val)| Some((k.clone(), val.as_str()?.to_string())))
+                .filter(|(k, val)| {
+                    !k.is_empty()
+                        && k.len() < 64
+                        && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                        && val.len() < 1024
+                        && !val.chars().any(|c| c.is_control())
+                })
+                .take(16)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+// Small formats start faster and decode easily: the largest one up to 480p, otherwise the smallest
+fn pick_previews(formats: &[&Value]) -> Vec<Media> {
+    let track = |f: &Value| {
+        // Fragment lists (DASH) have no single address FFmpeg could open
+        let protocol = f.get("protocol").and_then(Value::as_str).unwrap_or("https");
+        let drm = f.get("has_drm").is_some_and(|d| !matches!(d, Value::Null | Value::Bool(false)));
+        if drm || !matches!(protocol, "http" | "https" | "m3u8" | "m3u8_native") {
+            return None;
+        }
+        Some(Track::Url {
+            url: f.get("url").and_then(Value::as_str).and_then(web_url)?,
+            headers: headers_of(f),
+        })
+    };
+    let rank = |f: &Value| {
+        let h = num(f, "height").unwrap_or(0.0) as i64;
+        let fit = if (1..=480).contains(&h) { h } else { -h };
+        let easy = f.get("vcodec").and_then(Value::as_str).is_some_and(|c| c.starts_with("avc1"));
+        (fit, easy)
+    };
+    let best_video = |with_audio: bool| {
+        formats
+            .iter()
+            .filter(|f| !is_none_codec(f, "vcodec") && is_none_codec(f, "acodec") != with_audio)
+            .filter_map(|f| Some((rank(f), track(f)?)))
+            .max_by_key(|(r, _)| *r)
+    };
+    let audio = formats
+        .iter()
+        .filter(|f| is_none_codec(f, "vcodec") && !is_none_codec(f, "acodec"))
+        .filter_map(|f| Some((num(f, "abr").unwrap_or(0.0), track(f)?)))
+        .min_by(|a, b| (a.0 - 128.0).abs().total_cmp(&(b.0 - 128.0).abs()))
+        .map(|(_, t)| t);
+    let mut out = Vec::new();
+    if let Some((_, t)) = best_video(true) {
+        out.push(Media {
+            video: Some(t.clone()),
+            audio: Some(t),
+        });
+    }
+    if let Some((_, t)) = best_video(false) {
+        out.push(Media {
+            video: Some(t),
+            audio: audio.clone(),
+        });
+    }
+    if out.is_empty() && audio.is_some() {
+        out.push(Media { video: None, audio });
+    }
+    out
 }
 
 fn web_url(raw: &str) -> Option<String> {
@@ -234,6 +306,41 @@ mod tests {
         assert_eq!(info.qualities[1].size, Some(9000));
         assert!(info.has_audio);
         assert_eq!(quality_label(&info.qualities[0]), "1080p 60fps");
+    }
+
+    #[test]
+    fn picks_small_formats_for_the_preview() {
+        let json = br#"{"title":"x","formats":[
+            {"format_id":"140","vcodec":"none","acodec":"mp4a","abr":129,"url":"https://a.b/140","protocol":"https"},
+            {"format_id":"251","vcodec":"none","acodec":"opus","abr":250,"url":"https://a.b/251","protocol":"https"},
+            {"format_id":"137","vcodec":"avc1","acodec":"none","height":1080,"url":"https://a.b/137","protocol":"https"},
+            {"format_id":"244","vcodec":"vp9","acodec":"none","height":480,"url":"https://a.b/244","protocol":"https"},
+            {"format_id":"135","vcodec":"avc1","acodec":"none","height":480,"url":"https://a.b/135","protocol":"https"},
+            {"format_id":"d","vcodec":"avc1","acodec":"none","height":470,"url":"https://a.b/d","protocol":"http_dash_segments"},
+            {"format_id":"f","vcodec":"avc1","acodec":"mp4a","height":480,"url":"file:///etc/passwd"},
+            {"format_id":"18","vcodec":"avc1","acodec":"mp4a","height":360,"url":"https://a.b/18",
+             "http_headers":{"Referer":"https://a.b/","X-Bad":"1\r\nHost: evil"}}]}"#;
+        let info = parse_ytdlp_json(json).unwrap();
+        let url = |t: &Option<Track>| match t {
+            Some(Track::Url { url, .. }) => url.clone(),
+            _ => String::new(),
+        };
+        let picked: Vec<_> = info.previews.iter().map(|m| (url(&m.video), url(&m.audio))).collect();
+        assert_eq!(
+            picked,
+            [
+                ("https://a.b/18".to_string(), "https://a.b/18".to_string()),
+                ("https://a.b/135".into(), "https://a.b/140".into())
+            ]
+        );
+        let Some(Track::Url { headers, .. }) = &info.previews[0].video else {
+            panic!("expected a link")
+        };
+        assert_eq!(headers.len(), 1, "line breaks in headers are rejected");
+        // Direct links found by the generic extractor say nothing about their codecs
+        let info = parse_ytdlp_json(br#"{"title":"x","url":"https://a.b/v.mp4","formats":[{"format_id":"0","url":"https://a.b/v.mp4"}]}"#)
+            .unwrap();
+        assert_eq!(info.previews.len(), 1);
     }
 
     #[test]

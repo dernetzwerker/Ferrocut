@@ -126,6 +126,7 @@ pub struct Editor {
     pub error: Option<String>,
     pub duration: Option<f64>,
     pub has_video: bool,
+    pub has_audio: bool,
     pub trim: TrimUi,
     pub frames: [FrameView; 2],
 }
@@ -198,6 +199,7 @@ pub struct App {
     pub trim: TrimUi,
     pub jobs: Vec<Job>,
     pub editor: Option<Editor>,
+    pub preview: Option<crate::ui::preview::Preview>,
     pub toasts: Vec<Toast>,
     clipboard: Option<arboard::Clipboard>,
     last_clip: String,
@@ -251,6 +253,7 @@ impl App {
             trim: TrimUi::default(),
             jobs: Vec::new(),
             editor: None,
+            preview: None,
             toasts: Vec::new(),
             clipboard: arboard::Clipboard::new().ok(),
             last_clip: String::new(),
@@ -779,6 +782,7 @@ impl App {
             error: None,
             duration: None,
             has_video: true,
+            has_audio: true,
             trim: TrimUi {
                 enabled: true,
                 keep_full: true,
@@ -847,6 +851,8 @@ impl App {
             ),
             (if ed.trim.precise { t.mode_precise } else { t.mode_fast }).to_string(),
         ];
+        // Windows cannot delete the original while the preview is reading it
+        self.preview = None;
         self.push_job(ctx, crate::fmt::clean_display(&name, 160), subtitle, spec);
     }
 
@@ -1030,6 +1036,7 @@ impl App {
                         Ok(p) if p.duration.is_some() => {
                             ed.duration = p.duration;
                             ed.has_video = p.has_video;
+                            ed.has_audio = p.has_audio;
                             ed.trim.start = 0.0;
                             ed.trim.end = p.duration.unwrap_or(0.0);
                             ed.trim.sync_text();
@@ -1445,6 +1452,7 @@ impl eframe::App for App {
             }
         }
         self.pump_frames(now);
+        self.check_preview();
         if self
             .editor
             .as_ref()
@@ -1516,6 +1524,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.preview = None;
         self.engine.shutdown(std::time::Duration::from_secs(4));
         // The new process waits for this one to exit before it reads the settings
         if let Some(exe) = self.relaunch.take()

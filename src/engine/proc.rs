@@ -67,6 +67,14 @@ impl Proc {
         }
     }
 
+    // Ends just this process, without waiting; for tools that have no children
+    pub fn kill(&self) {
+        let mut child = self.child.lock().unwrap_or_else(|p| p.into_inner());
+        if matches!(child.try_wait(), Ok(None)) {
+            let _ = child.kill();
+        }
+    }
+
     // Terminates the whole process tree (yt-dlp spawns ffmpeg children)
     pub fn kill_tree(&self) {
         let mut child = self.child.lock().unwrap_or_else(|p| p.into_inner());

@@ -45,6 +45,7 @@ Paste a link, cut out the part you want, and keep the file.
 
 - **Cut before downloading.** Drag the handles on the timeline and only that section is downloaded.
 - **Fast or frame-accurate.** Lossless instant cuts on keyframes, or exact cuts with a re-encode.
+- **Preview the clip.** Watch and listen to exactly the section you selected before you save or download it.
 - **Built-in editor.** Cut local files with live frame previews at both cut points.
 
 **Staying unblocked**
@@ -136,6 +137,7 @@ Lookalike domains such as `evil-youtube.com` or `youtube.com.evil.net` are **not
 1. Paste a link into the input field, or click **Paste**. The source and method show up right away, and media info loads after a short pause.
 2. Pick a **quality** and **format**.
 3. *(Optional)* Turn on **Cut a section**. Drag the handles or type times such as `1:23`, `01:02:03.5` or `90`.
+   Click **Preview clip** to watch and hear the section first.
 4. Click **Download**. The job appears in the **Queue**.
 5. Open a finished file, show it in its folder, or send it to the **Editor** (✂).
 
@@ -282,7 +284,7 @@ cargo build --release
 
 - **Rust** 1.95 or newer (edition 2024).
 - **A C compiler** for `aws-lc-rs` (the TLS crypto backend): MSVC Build Tools on Windows, Xcode Command Line Tools on macOS. If `aws-lc-sys` fails to build, install CMake (and NASM on Windows).
-- **Linux:** no `-dev` packages are needed to build. At runtime you need OpenGL (Mesa) and X11 or Wayland.
+- **Linux:** the ALSA headers for sound output (`libasound2-dev` on Debian/Ubuntu, `alsa-lib-devel` on Fedora). At runtime you need OpenGL (Mesa) and X11 or Wayland.
 
 Release builds use LTO, are stripped and hide the console window on Windows. `build.rs` embeds the icon and version info (`assets/windows/ferrocut.rc`); for cross builds without a resource compiler, point `FERROCUT_RES` at a precompiled `.res` file.
 
@@ -321,6 +323,8 @@ Ferrocut handles untrusted input (links, remote metadata, file names), so it is 
 | Formats missing on YouTube | No JS runtime found: install Deno and click *Re-check*. |
 | "FFmpeg not found" | Install FFmpeg or set *Settings → Tools → ffmpeg path*. |
 | Fast cut starts a bit early | That's how lossless keyframe cuts work. Turn on *Frame-accurate cut*. |
+| Preview has no sound | No audio output was found. The picture still plays, and the saved clip has its sound. |
+| Cutting fails with a SOCKS or HTTPS proxy | FFmpeg only supports `http://` proxies. Ferrocut stops instead of bypassing your proxy. |
 | Clip of a DRM stream fails | DRM-protected content is not supported, by design. |
 
 ## Development
@@ -333,9 +337,9 @@ Ferrocut handles untrusted input (links, remote metadata, file names), so it is 
 cargo test                                   # unit tests + bot-escalation test with a fake yt-dlp
 
 # end-to-end against real yt-dlp/ffmpeg (serves a local sample file)
-ffmpeg -f lavfi -i testsrc2=size=1280x720:rate=30 -f lavfi -i sine -t 20 -pix_fmt yuv420p sample.mp4
+ffmpeg -f lavfi -i testsrc2=size=1280x720:rate=30 -f lavfi -i sine -t 20 -pix_fmt yuv420p -movflags +faststart sample.mp4
 mkdir hls && ffmpeg -i sample.mp4 -c copy -f hls -hls_time 4 -hls_playlist_type vod hls/index.m3u8
-python3 -m http.server 8765 &
+npx http-server -p 8765 &                    # any server with support for range requests
 FERROCUT_IT_URL=http://127.0.0.1:8765/sample.mp4 \
 FERROCUT_IT_HLS=http://127.0.0.1:8765/hls/index.m3u8 cargo test end_to_end
 ```
@@ -364,6 +368,7 @@ src/
 │   ├── mod.rs           jobs, probing, bot-protection escalation, cutting
 │   ├── ytdlp.rs         argument builder, progress protocol, error classifier
 │   ├── ffmpeg.rs        cut / frame / probe arguments
+│   ├── player.rs        clip preview: decoding with ffmpeg, sound output, timing
 │   ├── direct.rs        native HTTP downloader, thumbnails
 │   ├── proc.rs          process spawning, streaming, tree kill
 │   └── it.rs            end-to-end tests
@@ -376,6 +381,7 @@ src/
     ├── chrome.rs        custom title bars, window dragging and resizing
     ├── fx.rs            animated backgrounds, cursor light, custom cursor
     ├── effects_page.rs  Window & effects settings with live previews
+    ├── preview.rs       clip preview panel (editor and download page)
     ├── updates.rs       update notice (Ferrocut and tools)
     └── download.rs / queue.rs / editor.rs / settings_page.rs
 ```

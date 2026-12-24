@@ -4,6 +4,7 @@ use crate::app::App;
 use crate::fmt::format_time;
 use crate::ui::download::trim_controls;
 use crate::ui::icons::{self, Icon};
+use crate::ui::preview::Owner;
 use crate::ui::theme::{font, font_bold, mono};
 use crate::ui::widgets::{self as w, Tone};
 use egui::{Color32, Id, RichText, Sense, Ui, pos2, vec2};
@@ -34,8 +35,10 @@ impl App {
 
         let mut pick_new = false;
         let mut save = false;
+        let mut preview = false;
         let mut frames_changed = false;
-        if let Some(ed) = &mut self.editor {
+        // Taken out while the page draws it, so the preview below can use the rest of the app
+        if let Some(mut ed) = self.editor.take() {
             let req = ed.req;
             w::panel(ui, &skin, |ui| {
                 ui.horizontal(|ui| {
@@ -128,6 +131,7 @@ impl App {
                     if !ed.trim.keep_full {
                         ui.label(RichText::new(t.delete_original_warn).font(font(12.5)).color(pal.warning));
                     }
+                    self.preview_panel(ui, Owner::Editor(req), &ed.trim);
                     w::divider(ui, &skin);
                     let row = vec2(ui.available_width(), 44.0);
                     ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -135,15 +139,24 @@ impl App {
                         if w::primary_button(ui, &skin, t.save_clip, Some(Icon::Cut), ok, vec2(190.0, 42.0)).clicked() {
                             save = true;
                         }
+                        ui.add_space(6.0);
+                        ui.add_enabled_ui(ok, |ui| {
+                            let button = w::secondary_button(ui, &skin, t.pv_show, Some(Icon::Play));
+                            preview = button.on_hover_text(t.pv_tip).clicked();
+                        });
                     });
                 }
             });
+            self.editor = Some(ed);
         }
         if frames_changed {
             self.editor_frames_changed(App::now(&ctx));
         }
         if pick_new {
             self.pick_editor_file();
+        }
+        if preview {
+            self.preview_editor_clip(&ctx);
         }
         if save {
             self.save_editor_clip(&ctx);

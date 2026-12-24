@@ -52,24 +52,41 @@ fn header(resp: &ureq::http::Response<ureq::Body>, name: &str) -> Option<String>
 }
 
 // Extracts a filename from Content-Disposition (filename*=UTF-8'' or filename="...")
-fn disposition_name(value: &str) -> Option<String> {
-    for part in value.split(';').map(str::trim) {
-        if let Some(v) = part.strip_prefix("filename*=") {
-            let encoded = v.split("''").nth(1).unwrap_or(v);
-            let decoded = percent_encoding::percent_decode_str(encoded.trim_matches('"'))
-                .decode_utf8_lossy()
-                .into_owned();
-            if !decoded.is_empty() {
-                return Some(decoded);
+// Splits "attachment; filename="a; b.mp4"" at the semicolons outside of quotes
+fn disposition_params(value: &str) -> Vec<(String, String)> {
+    let mut parts = vec![String::new()];
+    let (mut quoted, mut escaped) = (false, false);
+    for c in value.chars() {
+        let part = parts.last_mut().expect("never empty");
+        match c {
+            _ if escaped => {
+                part.push(c);
+                escaped = false;
             }
+            '\\' if quoted => escaped = true,
+            '"' => quoted = !quoted,
+            ';' if !quoted => parts.push(String::new()),
+            _ => part.push(c),
         }
     }
-    value
-        .split(';')
-        .map(str::trim)
-        .find_map(|p| p.strip_prefix("filename="))
-        .map(|v| v.trim_matches('"').to_string())
-        .filter(|s| !s.is_empty())
+    parts
+        .iter()
+        .filter_map(|p| p.split_once('='))
+        .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))
+        .collect()
+}
+
+fn disposition_name(value: &str) -> Option<String> {
+    let params = disposition_params(value);
+    let find = |key: &str| params.iter().find(|(k, v)| k == key && !v.is_empty()).map(|(_, v)| v.as_str());
+    find("filename*")
+        .map(|v| {
+            // charset'language'percent-encoded name
+            let encoded = v.splitn(3, '\'').nth(2).unwrap_or(v);
+            percent_encoding::percent_decode_str(encoded).decode_utf8_lossy().into_owned()
+        })
+        .filter(|n| !n.is_empty())
+        .or_else(|| find("filename").map(str::to_string))
 }
 
 fn ext_from_mime(mime: &str) -> Option<&'static str> {
@@ -313,6 +330,20 @@ mod tests {
             buf[0] = 7;
             Ok(1)
         }
+    }
+
+    #[test]
+    fn reads_names_from_headers() {
+        let name = |v| disposition_name(v);
+        assert_eq!(name(r#"attachment; filename="a; b.mp4""#).as_deref(), Some("a; b.mp4"));
+        assert_eq!(name(r#"attachment; FileName="say \"hi\".mp4""#).as_deref(), Some("say \"hi\".mp4"));
+        assert_eq!(
+            name("attachment; filename=x.mp4; filename*=UTF-8'de'%C3%BC.mp4").as_deref(),
+            Some("ü.mp4")
+        );
+        assert_eq!(name("attachment; filename*=UTF-8''; filename = y.mp4").as_deref(), Some("y.mp4"));
+        assert_eq!(name("inline"), None);
+        assert_eq!(name(r#"attachment; filename="""#), None);
     }
 
     #[test]
