@@ -1,5 +1,11 @@
 // UI translations; the compiler rejects a language that misses any key
 
+mod it;
+mod nl;
+mod pl;
+mod pt;
+mod tr;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -9,10 +15,27 @@ pub enum Lang {
     Es,
     Fr,
     Ru,
+    It,
+    Pt,
+    Nl,
+    Pl,
+    Tr,
 }
 
 impl Lang {
-    pub const ALL: [Lang; 5] = [Lang::En, Lang::De, Lang::Es, Lang::Fr, Lang::Ru];
+    // Sorted by native name; the order in which the menus list them
+    pub const ALL: [Lang; 10] = [
+        Lang::De,
+        Lang::En,
+        Lang::Es,
+        Lang::Fr,
+        Lang::It,
+        Lang::Nl,
+        Lang::Pl,
+        Lang::Pt,
+        Lang::Tr,
+        Lang::Ru,
+    ];
 
     pub fn native_name(self) -> &'static str {
         match self {
@@ -21,6 +44,11 @@ impl Lang {
             Lang::Es => "Español",
             Lang::Fr => "Français",
             Lang::Ru => "Русский",
+            Lang::It => "Italiano",
+            Lang::Pt => "Português (Brasil)",
+            Lang::Nl => "Nederlands",
+            Lang::Pl => "Polski",
+            Lang::Tr => "Türkçe",
         }
     }
 
@@ -31,28 +59,57 @@ impl Lang {
             Lang::Es => &ES,
             Lang::Fr => &FR,
             Lang::Ru => &RU,
+            Lang::It => &it::IT,
+            Lang::Pt => &pt::PT,
+            Lang::Nl => &nl::NL,
+            Lang::Pl => &pl::PL,
+            Lang::Tr => &tr::TR,
         }
     }
 
     pub fn detect_system() -> Lang {
-        let locale = sys_locale::get_locale().unwrap_or_default().to_ascii_lowercase();
-        match locale.get(..2).unwrap_or("") {
+        Self::from_locales(sys_locale::get_locales())
+    }
+
+    // The user's preferred languages in order; the first one Ferrocut speaks wins
+    fn from_locales(locales: impl IntoIterator<Item = String>) -> Lang {
+        locales.into_iter().find_map(|l| Self::from_locale(&l)).unwrap_or(Lang::En)
+    }
+
+    // Accepts "de-DE", "pt_BR.UTF-8", "fil", …; the whole language code has to match
+    fn from_locale(locale: &str) -> Option<Lang> {
+        let code = locale.split(['-', '_', '.', '@']).next()?.to_ascii_lowercase();
+        Some(match code.as_str() {
+            "en" => Lang::En,
             "de" => Lang::De,
             "es" => Lang::Es,
             "fr" => Lang::Fr,
             "ru" => Lang::Ru,
-            _ => Lang::En,
-        }
+            "it" => Lang::It,
+            "pt" => Lang::Pt,
+            "nl" => Lang::Nl,
+            "pl" => Lang::Pl,
+            "tr" => Lang::Tr,
+            _ => return None,
+        })
     }
 }
 
 macro_rules! translations {
     ($($key:ident),* $(,)?) => {
         pub struct Tr { $(pub $key: &'static str,)* }
+
+        #[cfg(test)]
+        impl Tr {
+            fn entries(&self) -> Vec<(&'static str, &'static str)> {
+                vec![$((stringify!($key), self.$key),)*]
+            }
+        }
     };
 }
 
 translations!(
+    lang_auto,
     nav_download,
     nav_queue,
     nav_editor,
@@ -383,6 +440,7 @@ translations!(
 );
 
 pub static EN: Tr = Tr {
+    lang_auto: "Automatic",
     nav_download: "Download",
     nav_queue: "Queue",
     nav_editor: "Editor",
@@ -713,6 +771,7 @@ pub static EN: Tr = Tr {
 };
 
 pub static DE: Tr = Tr {
+    lang_auto: "Automatisch",
     nav_download: "Download",
     nav_queue: "Warteschlange",
     nav_editor: "Editor",
@@ -1043,6 +1102,7 @@ pub static DE: Tr = Tr {
 };
 
 pub static ES: Tr = Tr {
+    lang_auto: "Automático",
     nav_download: "Descargar",
     nav_queue: "Cola",
     nav_editor: "Editor",
@@ -1373,6 +1433,7 @@ pub static ES: Tr = Tr {
 };
 
 pub static FR: Tr = Tr {
+    lang_auto: "Automatique",
     nav_download: "Télécharger",
     nav_queue: "File d'attente",
     nav_editor: "Éditeur",
@@ -1703,6 +1764,7 @@ pub static FR: Tr = Tr {
 };
 
 pub static RU: Tr = Tr {
+    lang_auto: "Автоматически",
     nav_download: "Загрузка",
     nav_queue: "Очередь",
     nav_editor: "Редактор",
@@ -2031,3 +2093,40 @@ pub static RU: Tr = Tr {
     theme_exported: "Тема сохранена.",
     inst_waiting: "Ожидание…",
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_the_first_supported_language() {
+        let lang = |list: &[&str]| Lang::from_locales(list.iter().map(|s| s.to_string()));
+        assert_eq!(lang(&["de-AT"]), Lang::De);
+        assert_eq!(lang(&["pt_BR.UTF-8"]), Lang::Pt);
+        assert_eq!(lang(&["tr"]), Lang::Tr);
+        // Japanese is not available, so the second preference counts
+        assert_eq!(lang(&["ja-JP", "it-IT", "en-US"]), Lang::It);
+        // "fil" (Filipino) and "nds" (Low German) are not two-letter lookalikes
+        assert_eq!(lang(&["fil-PH", "nds"]), Lang::En);
+        assert_eq!(lang(&[]), Lang::En);
+    }
+
+    #[test]
+    fn translations_keep_every_placeholder() {
+        let holes = |s: &str| {
+            let mut v: Vec<String> = s
+                .split('{')
+                .skip(1)
+                .filter_map(|p| p.split_once('}').map(|(name, _)| name.to_string()))
+                .collect();
+            v.sort();
+            v
+        };
+        for lang in Lang::ALL {
+            for ((key, en), (_, text)) in EN.entries().into_iter().zip(lang.tr().entries()) {
+                assert!(!text.trim().is_empty(), "{lang:?}.{key} is empty");
+                assert_eq!(holes(en), holes(text), "{lang:?}.{key}");
+            }
+        }
+    }
+}

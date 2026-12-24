@@ -113,7 +113,8 @@ impl App {
                 let v = match c {
                     Component::YtDlp => ts.and_then(|s| s.ytdlp.version.clone()),
                     Component::Ffmpeg => ts.and_then(|s| s.ffmpeg.version.clone()),
-                    Component::Deno => ts.and_then(|s| s.js_runtime.as_ref().map(|r| r.0.clone())),
+                    // Only the runtime's name is known here, not its version
+                    Component::Deno => None,
                 };
                 crate::fmt::clean_display(&v.unwrap_or_default(), 24)
             };

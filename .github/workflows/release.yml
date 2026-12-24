@@ -86,7 +86,7 @@ jobs:
           VER: ${{ steps.version.outputs.version }}
         run: |
           mkdir dist
-          name="ferrocut-$VER-windows-x64.exe"
+          name="ferrocut.exe"
           cp target/release/ferrocut.exe "dist/$name"
           (cd dist && sha256sum "$name" > SHA256SUMS && cat SHA256SUMS)
 
@@ -129,7 +129,7 @@ jobs:
             echo
             echo "### Download"
             echo
-            echo "Windows: \`ferrocut-$VER-windows-x64.exe\`. SHA-256: \`$(cut -d' ' -f1 dist/SHA256SUMS)\`"
+            echo "Windows: \`ferrocut.exe\`. SHA-256: \`$(cut -d' ' -f1 dist/SHA256SUMS)\`"
             echo
             echo "> [!NOTE]"
             echo "> The Windows build is not code-signed yet, so SmartScreen may warn on first launch. Click *More info → Run anyway*, or build it yourself."

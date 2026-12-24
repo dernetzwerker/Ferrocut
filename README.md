@@ -26,7 +26,7 @@ Paste a link, cut out the part you want, and keep the file.
 
 ## Get Ferrocut
 
-**Windows:** download `ferrocut-<version>-windows-x64.exe` from the [latest release](../../releases/latest) and run it. Nothing needs to be installed, and Ferrocut can set up yt-dlp, FFmpeg and Deno for you on first start.
+**Windows:** download `ferrocut.exe` from the [latest release](../../releases/latest) and run it. Nothing needs to be installed, and Ferrocut can set up yt-dlp, FFmpeg and Deno for you on first start.
 
 **macOS and Linux:** build from source (see [Building](#building)); it takes one `cargo build`.
 
@@ -57,7 +57,7 @@ Paste a link, cut out the part you want, and keep the file.
 
 - **Themes.** Five themes, any accent color, every color editable, roundness, density, interface size and font. Themes can be shared as files.
 - **Window & effects.** macOS, Linux or Windows title bars, a custom cursor, cursor light, glow and animated backgrounds (see [Window & effects](#window--effects)).
-- **Five languages:** English, Deutsch, Español, Français and Русский.
+- **Ten languages with flags:** Deutsch, English, Español, Français, Italiano, Nederlands, Polski, Português (Brasil), Türkçe and Русский. Ferrocut follows your system language until you pick one yourself.
 
 <div align="center">
 <img src="assets/screenshots/queue.png" width="49%" alt="Queue with live progress">
@@ -202,7 +202,7 @@ Nothing is installed without your click. The check can be turned off, or run by 
 1. Only full releases of this repository count; drafts and pre-releases are ignored, and download links must point to this repository's releases.
 2. The file is checked against the SHA-256 that GitHub publishes for every release asset (or a `SHA256SUMS` file). Without a checksum, Ferrocut refuses and links to the release page instead.
 3. The new program is started once in test mode and must report exactly the promised version.
-4. Only then does it replace the running program. The old one is kept as `ferrocut.exe.old` until the new version has started, and the swap is rolled back if anything fails.
+4. Only then does it replace the running program. The old one is kept as `ferrocut.exe.old` until the new version has started and then deleted, and the swap is rolled back if anything fails. The program is always called `ferrocut.exe` afterwards: a file name with a version in it (`ferrocut-1.2.0-windows-x64.exe`) is replaced, not kept next to the new one.
 5. If Ferrocut sits in a folder it can't write to (e.g. *Program Files*), or there is no build for your system, the notice links to the release page instead.
 
 FFmpeg is only reported when a new release line is out (e.g. 7.1 → 7.2), not for the daily rebuilds. FFmpeg and Deno are only checked when Ferrocut installed them.
@@ -213,8 +213,8 @@ FFmpeg is only reported when a new release line is out (e.g. 7.1 → 7.2), not f
 <br>
 
 1. Raise the version in `Cargo.toml` and `assets/windows/ferrocut.rc`, run `cargo build` so `Cargo.lock` follows, and add a section `## X.Y.Z - <date>` to `CHANGELOG.md`.
-2. Commit to `main`, then start the release: either open *Actions → Release → Run workflow* on `main` (the version is read from `Cargo.toml` and the tag is created for you), or push a tag `vX.Y.Z` (e.g. `git tag v1.2.1 && git push origin v1.2.1`).
-3. The *Release* workflow tests and builds the Windows program, checks that it reports the tagged version, and publishes the release with `ferrocut-X.Y.Z-windows-x64.exe`, a `SHA256SUMS` file and the changelog section as notes. It stops if tag, `Cargo.toml`, `ferrocut.rc` and changelog don't agree.
+2. Commit to `main`, then start the release: either open *Actions → Release → Run workflow* on `main` (the version is read from `Cargo.toml` and the tag is created for you), or push a tag `vX.Y.Z` (e.g. `git tag v1.3.0 && git push origin v1.3.0`).
+3. The *Release* workflow tests and builds the Windows program, checks that it reports the tagged version, and publishes the release with `ferrocut.exe`, a `SHA256SUMS` file and the changelog section as notes. It stops if tag, `Cargo.toml`, `ferrocut.rc` and changelog don't agree.
 
 GitHub adds the SHA-256 checksum on its own, and every installed Ferrocut with the self-updater offers the update.
 </details>
@@ -354,7 +354,7 @@ src/
 ├── detect.rs            link normalization, platform + method detection
 ├── media.rs             yt-dlp metadata parsing, quality options
 ├── settings.rs          persisted settings, proxy validation
-├── i18n.rs              translations (EN, DE, ES, FR, RU)
+├── i18n.rs, i18n/       language detection and translations
 ├── tools.rs             tool discovery, versions, yt-dlp updater
 ├── installer.rs         verified download + install of yt-dlp, FFmpeg, Deno; tool update checks
 ├── updater.rs           Ferrocut self-update from GitHub releases
@@ -370,6 +370,7 @@ src/
 └── ui/
     ├── theme.rs         palettes, accent presets, fonts, global style
     ├── icons.rs         vector line icons
+    ├── flags.rs         country flags for the language menus
     ├── widgets.rs       custom widgets (timeline, chips, switches, glow, …)
     ├── appearance.rs    theme presets, color editor, fonts, theme files
     ├── chrome.rs        custom title bars, window dragging and resizing

@@ -336,23 +336,15 @@ pub fn download_checked(
     if total.is_some_and(|t| t > max_size) {
         return Err("download is unexpectedly large".into());
     }
-    let mut reader = resp.into_body().into_reader().take(max_size + 1);
+    let body = direct::BodyStream::new(resp.into_body().into_reader().take(max_size + 1));
     let mut file = BufWriter::new(crate::fsx::create_new(dest).map_err(|e| e.to_string())?);
     let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; 256 * 1024];
     let mut done = 0u64;
     let mut last = std::time::Instant::now();
-    loop {
-        if cancel.load(Ordering::SeqCst) {
-            return Err("cancelled".into());
-        }
-        let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-        file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-        done += n as u64;
+    while let Some(chunk) = body.next(cancel)? {
+        hasher.update(&chunk);
+        file.write_all(&chunk).map_err(|e| e.to_string())?;
+        done += chunk.len() as u64;
         if done > max_size {
             return Err("download is unexpectedly large".into());
         }

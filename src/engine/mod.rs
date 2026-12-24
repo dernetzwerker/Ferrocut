@@ -328,8 +328,13 @@ impl Engine {
                     .ok()
                     .and_then(|m| m.elapsed().ok())
                     .is_some_and(|age| age > Duration::from_secs(24 * 3600));
-                if name.starts_with(".ferrocut-tmp-") && meta.is_dir() && !meta.file_type().is_symlink() && old {
+                if !old || meta.file_type().is_symlink() {
+                    continue;
+                }
+                if name.starts_with(".ferrocut-tmp-") && meta.is_dir() {
                     let _ = fs::remove_dir_all(e.path());
+                } else if name.starts_with(".ferrocut-cut-") && meta.is_file() {
+                    let _ = fs::remove_file(e.path());
                 }
             }
         });
@@ -510,6 +515,10 @@ fn is_public_http(raw: &str) -> bool {
             !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() || ip.is_broadcast())
         }
         Some(url::Host::Ipv6(ip)) => {
+            // "::ffff:127.0.0.1" is an IPv4 address in disguise
+            if let Some(v4) = ip.to_ipv4_mapped() {
+                return is_public_http(&format!("http://{v4}/"));
+            }
             !(ip.is_loopback() || ip.is_unspecified() || (ip.segments()[0] & 0xfe00) == 0xfc00 || (ip.segments()[0] & 0xffc0) == 0xfe80)
         }
         None => false,
@@ -792,9 +801,10 @@ fn publish(files: &[PathBuf], work: &Path, out_dir: &Path) -> Result<Vec<PathBuf
         let (stem, ext) = crate::fsx::split_name(&name);
         let (dest, placeholder) = crate::fsx::reserve_unique(&dest_dir, &stem, &ext).map_err(|e| Failure::other(e.to_string()))?;
         drop(placeholder);
-        if let Err(e) = fs::rename(f, &dest) {
+        // Retried, because virus scanners often hold a freshly written file for a moment
+        if let Err(e) = crate::installer::replace_file(f, &dest) {
             let _ = fs::remove_file(&dest);
-            return Err(Failure::other(format!("{}: {e}", dest.display())));
+            return Err(Failure::other(e));
         }
         moved.push(dest);
     }
@@ -893,8 +903,14 @@ fn cut(id: u64, input: &ffmpeg::Input, target: &Path, t: &TrimSpec, cfg: &RunCfg
         return Err(Failure::other("invalid cut range"));
     }
     em.job(id, JobUpdate::Stage(Stage::Cutting));
+    // ffmpeg writes to a private name. Two equal cuts running side by side would otherwise pick the
+    // same target, and the one that fails would delete the finished clip of the other.
+    let dir = target.parent().unwrap_or(Path::new(""));
+    let ext = crate::fsx::ext_of(target);
+    let work = dir.join(format!(".ferrocut-cut-{}-{id}.{ext}", std::process::id()));
+    let _ = fs::remove_file(&work);
     let mut cmd = proc::command(&ff);
-    cmd.args(ffmpeg::cut_args(input, target, t.start, t.end, t.precise));
+    cmd.args(ffmpeg::cut_args(input, &work, t.start, t.end, t.precise));
     if let (ffmpeg::Input::Remote(_), Some(p)) = (input, cfg.proxy().filter(|p| p.starts_with("http"))) {
         cmd.env("http_proxy", p);
     }
@@ -917,11 +933,30 @@ fn cut(id: u64, input: &ffmpeg::Input, target: &Path, t: &TrimSpec, cfg: &RunCfg
         }
     });
     let ok = matches!(&result, Ok(r) if r.status.success()) && !task.cancelled();
-    let produced = fs::metadata(target).map(|m| m.len() > 0).unwrap_or(false);
+    let produced = fs::metadata(&work).map(|m| m.len() > 0).unwrap_or(false);
     if ok && produced {
-        return Ok(target.to_path_buf());
+        let stem = target
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "clip".into());
+        let published = crate::fsx::reserve_unique(dir, &stem, &ext)
+            .map_err(|e| e.to_string())
+            .and_then(|(dest, placeholder)| {
+                drop(placeholder);
+                match crate::installer::replace_file(&work, &dest) {
+                    Ok(()) => Ok(dest),
+                    Err(e) => {
+                        let _ = fs::remove_file(&dest);
+                        Err(e)
+                    }
+                }
+            });
+        if published.is_err() {
+            let _ = fs::remove_file(&work);
+        }
+        return published.map_err(Failure::other);
     }
-    let _ = fs::remove_file(target);
+    let _ = fs::remove_file(&work);
     if task.cancelled() {
         return Err(Failure::other("cancelled"));
     }

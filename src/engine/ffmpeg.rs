@@ -71,6 +71,7 @@ pub fn cut_args(input: &Input, output: &Path, start: f64, end: f64, precise: boo
             (true, "opus" | "ogg" | "oga" | "weba") => push(&mut a, &["-c:a", "libopus", "-b:a", "160k"]),
             (true, "flac") => push(&mut a, &["-c:a", "flac"]),
             (true, "wav") => push(&mut a, &["-c:a", "pcm_s16le"]),
+            (true, "aiff") => push(&mut a, &["-c:a", "pcm_s16be"]),
             (true, _) => push(&mut a, &["-c:a", "aac", "-b:a", "192k"]),
             (false, "webm") => push(
                 &mut a,
@@ -87,6 +88,23 @@ pub fn cut_args(input: &Input, output: &Path, start: f64, end: f64, precise: boo
                     "good",
                     "-cpu-used",
                     "4",
+                    "-c:a",
+                    "libopus",
+                    "-b:a",
+                    "160k",
+                ],
+            ),
+            // These containers cannot hold H.264 with AAC
+            (false, "mpg" | "mpeg") => push(&mut a, &["-c:v", "mpeg2video", "-q:v", "3", "-c:a", "mp2", "-b:a", "192k"]),
+            (false, "ogv") => push(
+                &mut a,
+                &[
+                    "-c:v",
+                    "libtheora",
+                    "-q:v",
+                    "8",
+                    "-pix_fmt",
+                    "yuv420p",
                     "-c:a",
                     "libopus",
                     "-b:a",

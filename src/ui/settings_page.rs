@@ -1,7 +1,7 @@
 // Settings page: grouped rows for general preferences, bot protection, tools and about
 
 use crate::app::App;
-use crate::i18n::{Lang, Tr};
+use crate::i18n::Tr;
 use crate::settings::{AudioFormat, Browser, CookiePolicy, CookieSource, Quality, ShieldLevel, VideoContainer, validate_proxy};
 use crate::ui::icons::{self, Icon};
 use crate::ui::theme::{font, font_bold, mono};
@@ -70,14 +70,7 @@ impl App {
         group_title(ui, &skin, t.sec_general);
         w::panel(ui, &skin, |ui| {
             row(ui, &skin, t.language, None, |ui| {
-                egui::ComboBox::from_id_salt("lang")
-                    .width(200.0)
-                    .selected_text(self.settings.language.native_name())
-                    .show_ui(ui, |ui| {
-                        for l in Lang::ALL {
-                            ui.selectable_value(&mut self.settings.language, l, l.native_name());
-                        }
-                    });
+                w::language_combo(ui, "lang", 230.0, &mut self.settings);
             });
             w::divider(ui, &skin);
             let folder = self.settings.output_dir.display().to_string();
@@ -309,10 +302,9 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some(p) = self.tools.as_ref().and_then(|ts| ts.ytdlp.path.clone()) {
                     let label = if self.update_busy { t.updating } else { t.update_ytdlp };
-                    if w::secondary_button(ui, &skin, label, Some(Icon::Download)).clicked() && !self.update_busy {
-                        self.update_busy = true;
-                        self.update_msg = None;
-                        self.engine.update_ytdlp(p);
+                    if w::secondary_button(ui, &skin, label, Some(Icon::Download)).clicked() {
+                        let ctx = ui.ctx().clone();
+                        self.update_ytdlp(&ctx, p);
                     }
                 }
                 let label = if self.tools_busy { t.checking } else { t.recheck };
@@ -491,10 +483,10 @@ impl App {
             let ctx = ui.ctx().clone();
             let (status, col) = if self.updates.checking {
                 (t.upd_checking.to_string(), pal.dim)
-            } else if let Some(r) = &self.updates.app {
-                (t.upd_status_new.replace("{v}", &r.version), pal.accent)
             } else if self.updates.restart.is_some() {
                 (t.upd_installed_ok.to_string(), pal.success)
+            } else if let Some(r) = &self.updates.app {
+                (t.upd_status_new.replace("{v}", &r.version), pal.accent)
             } else if let Some(e) = &self.updates.check_error {
                 (t.upd_check_failed.replace("{e}", &crate::fmt::clean_display(e, 120)), pal.warning)
             } else if self.updates.checked {

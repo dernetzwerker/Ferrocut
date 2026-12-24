@@ -443,6 +443,45 @@ pub fn segmented(ui: &mut Ui, skin: &Skin, id: Id, options: &[&str], selected: &
     changed
 }
 
+// Language menu with flags. The first entry follows the system language.
+pub fn language_combo(ui: &mut Ui, salt: &str, width: f32, settings: &mut crate::settings::Settings) {
+    use crate::i18n::Lang;
+    const FLAG_H: f32 = 13.0;
+    let ctx = ui.ctx().clone();
+    let auto = settings.language_auto == Some(true);
+    let mut choice: Option<Option<Lang>> = None;
+    egui::ComboBox::from_id_salt(salt)
+        .width(width)
+        .height(420.0)
+        .selected_text((
+            super::flags::image(&ctx, settings.language, FLAG_H),
+            settings.language.native_name(),
+        ))
+        .show_ui(ui, |ui| {
+            let system = Lang::detect_system();
+            let label = format!("{} ({})", settings.language.tr().lang_auto, system.native_name());
+            if ui
+                .selectable_label(auto, (super::flags::image(&ctx, system, FLAG_H), label))
+                .clicked()
+            {
+                choice = Some(None);
+            }
+            ui.separator();
+            for l in Lang::ALL {
+                let selected = !auto && settings.language == l;
+                if ui
+                    .selectable_label(selected, (super::flags::image(&ctx, l, FLAG_H), l.native_name()))
+                    .clicked()
+                {
+                    choice = Some(Some(l));
+                }
+            }
+        });
+    if let Some(c) = choice {
+        settings.set_language(c);
+    }
+}
+
 pub fn spinner(painter: &egui::Painter, center: Pos2, radius: f32, color: Color32, time: f64) {
     let start = (time * 5.0) as f32;
     let n = 20;

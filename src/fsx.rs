@@ -38,12 +38,14 @@ fn truncate_bytes(s: &str, max_bytes: usize) -> String {
     while !s.is_char_boundary(end) {
         end -= 1;
     }
-    s[..end].trim_end().to_string()
+    // Windows silently drops trailing dots and spaces, so a cut name must not end in one
+    s[..end].trim_end_matches([' ', '.']).to_string()
 }
 
 // Splits a file name into a sanitized stem and a short alphanumeric extension
 pub fn split_name(name: &str) -> (String, String) {
-    let clean = sanitize_component(name, 240);
+    // The stem is shortened below; cutting the whole name first would lose the extension of long names
+    let clean = sanitize_component(name, usize::MAX);
     match clean.rsplit_once('.') {
         Some((stem, ext)) if !stem.is_empty() && (1..=5).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphanumeric()) => {
             (sanitize_component(stem, 180), ext.to_ascii_lowercase())
@@ -156,6 +158,8 @@ mod tests {
         assert_eq!(split_name("video.final.MP4"), ("video.final".into(), "mp4".into()));
         assert_eq!(split_name("noext"), ("noext".into(), String::new()));
         assert_eq!(split_name(".hidden"), ("hidden".into(), String::new()));
+        let (stem, ext) = split_name(&format!("{}.webm", "a".repeat(400)));
+        assert_eq!((stem.len(), ext.as_str()), (180, "webm"));
     }
 
     #[test]

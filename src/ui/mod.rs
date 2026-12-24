@@ -5,6 +5,7 @@ pub mod chrome;
 pub mod download;
 pub mod editor;
 pub mod effects_page;
+pub mod flags;
 pub mod fx;
 pub mod icons;
 pub mod queue;

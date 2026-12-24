@@ -5,6 +5,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
 use std::time::{Duration, Instant};
 use ureq::Agent;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
@@ -127,6 +128,58 @@ pub fn head(url: &str, proxy: Option<&str>) -> Result<HeadInfo, String> {
     })
 }
 
+const STALL_LIMIT: Duration = Duration::from_secs(60);
+
+// Reads a response on a helper thread. A blocking read cannot be interrupted, so without this a
+// silent server would keep a job running forever and make "Cancel" do nothing.
+pub struct BodyStream {
+    rx: Receiver<std::io::Result<Vec<u8>>>,
+}
+
+impl BodyStream {
+    pub fn new(mut reader: impl Read + Send + 'static) -> Self {
+        let (tx, rx) = sync_channel(4);
+        std::thread::spawn(move || {
+            let mut buf = vec![0u8; 256 * 1024];
+            loop {
+                let msg = match reader.read(&mut buf) {
+                    Ok(0) => return,
+                    Ok(n) => Ok(buf[..n].to_vec()),
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => Err(e),
+                };
+                let failed = msg.is_err();
+                if tx.send(msg).is_err() || failed {
+                    return;
+                }
+            }
+        });
+        Self { rx }
+    }
+
+    // The next chunk, or None at the end of the body
+    pub fn next(&self, cancel: &AtomicBool) -> Result<Option<Vec<u8>>, String> {
+        self.next_within(cancel, STALL_LIMIT)
+    }
+
+    fn next_within(&self, cancel: &AtomicBool, limit: Duration) -> Result<Option<Vec<u8>>, String> {
+        let since = Instant::now();
+        loop {
+            if cancel.load(Ordering::SeqCst) {
+                return Err("cancelled".into());
+            }
+            match self.rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(chunk) => return chunk.map(Some).map_err(|e| e.to_string()),
+                Err(RecvTimeoutError::Disconnected) => return Ok(None),
+                Err(RecvTimeoutError::Timeout) if since.elapsed() >= limit => {
+                    return Err("connection timed out: the server stopped sending data".into());
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
+    }
+}
+
 pub struct DirectProgress {
     pub downloaded: u64,
     pub total: Option<u64>,
@@ -154,21 +207,13 @@ pub fn download(
     let part = fsx::part_path(&final_path);
     let result = (|| -> Result<(), String> {
         let mut file = fsx::create_new(&part).map_err(|e| e.to_string())?;
-        let mut reader = resp.into_body().into_reader();
-        let mut buf = vec![0u8; 256 * 1024];
+        let body = BodyStream::new(resp.into_body().into_reader());
         let mut downloaded = 0u64;
         let started = Instant::now();
         let mut last_report = Instant::now() - Duration::from_secs(1);
-        loop {
-            if cancel.load(Ordering::SeqCst) {
-                return Err("cancelled".into());
-            }
-            let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
-            if n == 0 {
-                break;
-            }
-            file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-            downloaded += n as u64;
+        while let Some(chunk) = body.next(cancel)? {
+            file.write_all(&chunk).map_err(|e| e.to_string())?;
+            downloaded += chunk.len() as u64;
             if last_report.elapsed() >= Duration::from_millis(150) {
                 last_report = Instant::now();
                 let secs = started.elapsed().as_secs_f64().max(0.001);
@@ -191,12 +236,11 @@ pub fn download(
             speed: 0.0,
         });
         Ok(())
-    })();
+    })()
+    // Retried, because virus scanners often hold a freshly written file for a moment
+    .and_then(|()| crate::installer::replace_file(&part, &final_path));
     match result {
-        Ok(()) => {
-            fs::rename(&part, &final_path).map_err(|e| e.to_string())?;
-            Ok(final_path)
-        }
+        Ok(()) => Ok(final_path),
         Err(e) => {
             let _ = fs::remove_file(&part);
             let _ = fs::remove_file(&final_path);
@@ -257,6 +301,39 @@ pub fn decode_image(bytes: &[u8], max_width: u32) -> Option<egui::ColorImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A server that sends a little and then goes silent
+    struct Silent(bool);
+    impl Read for Silent {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if std::mem::replace(&mut self.0, true) {
+                std::thread::sleep(Duration::from_secs(5));
+                return Ok(0);
+            }
+            buf[0] = 7;
+            Ok(1)
+        }
+    }
+
+    #[test]
+    fn stalled_bodies_can_be_cancelled_and_time_out() {
+        let started = Instant::now();
+        let cancel = AtomicBool::new(false);
+        let body = BodyStream::new(Silent(false));
+        assert_eq!(body.next(&cancel), Ok(Some(vec![7])));
+        assert!(
+            body.next_within(&cancel, Duration::from_millis(200))
+                .unwrap_err()
+                .contains("timed out")
+        );
+        cancel.store(true, Ordering::SeqCst);
+        assert_eq!(body.next(&cancel), Err("cancelled".into()));
+        assert!(started.elapsed() < Duration::from_secs(4));
+        let body = BodyStream::new(std::io::Cursor::new(vec![1u8, 2]));
+        let cancel = AtomicBool::new(false);
+        assert_eq!(body.next(&cancel), Ok(Some(vec![1, 2])));
+        assert_eq!(body.next(&cancel), Ok(None));
+    }
 
     #[test]
     fn builds_safe_names() {

@@ -4,6 +4,36 @@ All notable changes to Ferrocut are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
 
+## 1.3.0 - 2026-12-24
+
+### Added
+
+- **Five more languages:** Italian, Dutch, Polish, Portuguese (Brazil) and Turkish, ten in total.
+- **Automatic language.** Ferrocut follows the system language on every start and checks the whole list of preferred languages, not only the first one. A language picked by hand stays.
+- Every language is shown with its country flag.
+
+### Changed
+
+- **An update always ends up as `ferrocut.exe`.** Until now the updated program kept the name of the old file, for example `ferrocut-1.2.0-windows-x64.exe`. Now it replaces the old file and any older `ferrocut.exe` next to it. A copy updated by 1.2.1 or older renames itself on its first start. File names you chose yourself are kept.
+- Releases carry the Windows program as `ferrocut.exe` instead of a name with the version in it.
+- The old version is removed in the background with more patience, so a virus scanner no longer leaves a `.old` file behind.
+
+### Fixed
+
+- Two equal cuts running at the same time could delete each other's finished clip.
+- Cancelling a direct download or an installation did nothing while the server was silent. It now stops at once, and a connection without data for 60 seconds counts as failed.
+- Downloads could fail at the very last step when a virus scanner held the new file for a moment.
+- Clicking *Download* right after editing the link queued the new link with the title and cut of the old one.
+- Pasted text with one link among other words was not recognized.
+- If a video had no quality at or below the default quality, the largest one was picked instead of the smallest.
+- Frame-accurate cuts of `.mpg`, `.mpeg`, `.ogv` and `.aiff` files always failed.
+- Very long file names lost their extension, and shortened names could end in a dot.
+- The editor kept showing a file after the cut had deleted it.
+- yt-dlp could be updated while a download was using it.
+- *Settings → About* said an update was available although it was already installed and only waiting for the restart.
+- Tool installs clicked during an update were ignored without a message.
+- Thumbnail addresses that hide a local IPv4 address inside an IPv6 one are now blocked.
+
 ## 1.2.1 - 2026-12-18
 
 ### Changed

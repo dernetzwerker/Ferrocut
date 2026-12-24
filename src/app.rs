@@ -3,7 +3,7 @@
 use crate::detect::{self, Detection, Method};
 use crate::engine::{Engine, Event, Failure, FrameSlot, JobKind, JobSpec, JobUpdate, Progress, RunCfg, Shield, Stage, TrimSpec};
 use crate::fmt::format_bytes;
-use crate::i18n::{Lang, Tr};
+use crate::i18n::Tr;
 use crate::media::MediaInfo;
 use crate::settings::{AudioFormat, Quality, STORAGE_KEY, Settings, VideoContainer};
 use crate::tools::ToolStatus;
@@ -380,7 +380,9 @@ impl App {
             self.toast(ctx, ToastKind::Info, msg);
             return;
         }
-        if self.updates.running {
+        if self.updates.running || self.update_busy {
+            let msg = self.tr().upd_busy;
+            self.toast(ctx, ToastKind::Info, msg);
             return;
         }
         let proxy = self.proxy();
@@ -521,6 +523,21 @@ impl App {
         }
     }
 
+    // yt-dlp replaces its own file, which must not happen while a job or an install is using it
+    pub fn update_ytdlp(&mut self, ctx: &egui::Context, path: PathBuf) {
+        if self.update_busy {
+            return;
+        }
+        if self.jobs.iter().any(|j| j.state == JobState::Running) || self.install.as_ref().is_some_and(|i| i.running) {
+            let msg = self.tr().inst_busy;
+            self.toast(ctx, ToastKind::Info, msg);
+            return;
+        }
+        self.update_busy = true;
+        self.update_msg = None;
+        self.engine.update_ytdlp(path);
+    }
+
     pub fn recheck_tools(&mut self) {
         self.tools_busy = true;
         self.engine
@@ -532,13 +549,12 @@ impl App {
     pub fn on_input_changed(&mut self, ctx: &egui::Context) {
         self.input_changed_at = Self::now(ctx);
         let urls = detect::extract_urls(&self.url_input);
-        self.multi = if urls.len() > 1 { urls } else { Vec::new() };
-        let single = if self.multi.is_empty() {
-            self.url_input.trim().to_string()
-        } else {
-            self.multi[0].clone()
+        // Shared texts such as "Look at this https://…" contain exactly one link among other words
+        self.detection = match urls.first() {
+            Some(first) if urls.len() > 1 => detect::detect(first),
+            first => detect::detect(&self.url_input).or_else(|| detect::detect(first?)),
         };
-        self.detection = detect::detect(&single);
+        self.multi = if urls.len() > 1 { urls } else { Vec::new() };
         if self.detection.is_none() {
             self.cancel_probe();
             self.probe = ProbeState::Idle;
@@ -589,7 +605,8 @@ impl App {
         let ProbeState::Ready { info, shield, .. } = &self.probe else {
             return;
         };
-        let Some(det) = self.detection.clone() else {
+        // Right after the link was edited the preview still shows the previous video
+        let Some(det) = self.detection.clone().filter(|d| d.url.as_str() == self.probed_input) else {
             return;
         };
         let playlist = info.playlist_count.is_some();
@@ -970,13 +987,13 @@ impl App {
                             self.quality = Quality::Audio;
                         } else if let Quality::MaxHeight(h) = self.quality {
                             // Keep the user's cap: pick the best listed height that does not exceed it
-                            self.quality = info
-                                .qualities
-                                .iter()
-                                .map(|q| q.height)
+                            // or, if even the smallest is larger, that one instead of jumping to the best
+                            let heights = || info.qualities.iter().map(|q| q.height);
+                            self.quality = heights()
                                 .filter(|q| *q <= h)
                                 .max()
-                                .map_or(Quality::Best, Quality::MaxHeight);
+                                .or_else(|| heights().min())
+                                .map_or(self.quality, Quality::MaxHeight);
                         }
                         let thumb_loading = info.thumbnail.is_some();
                         ProbeState::Ready {
@@ -1047,6 +1064,7 @@ impl App {
             return;
         };
         let mut toast: Option<(ToastKind, String)> = None;
+        let mut deleted: Option<PathBuf> = None;
         match update {
             JobUpdate::Stage(s) => {
                 if matches!(s, Stage::Cutting) {
@@ -1074,6 +1092,11 @@ impl App {
                     .map(|f| std::fs::metadata(f).map(|m| format_bytes(m.len())).unwrap_or_default())
                     .collect();
                 job.files = files;
+                if let JobKind::LocalTrim { input, trim } = &job.spec.kind
+                    && !trim.keep_full
+                {
+                    deleted = Some(input.clone());
+                }
                 toast = Some((ToastKind::Success, format!("{} {}", t.saved, crate::fmt::clean_display(&name, 60))));
             }
             JobUpdate::Failed(f) => {
@@ -1085,6 +1108,10 @@ impl App {
                 job.failure = Some(f);
             }
             JobUpdate::Cancelled => job.state = JobState::Cancelled,
+        }
+        // The editor must not keep offering a file that the cut has just removed
+        if deleted.is_some() && self.editor.as_ref().map(|e| &e.path) == deleted.as_ref() {
+            self.editor = None;
         }
         if let Some((k, s)) = toast {
             self.toast(ctx, k, s);
@@ -1221,19 +1248,12 @@ impl App {
         ui.spacing_mut().item_spacing.y = 4.0;
         ui.spacing_mut().interact_size.y = 18.0;
         let tools = self.tools.clone();
-        let mut lang = self.settings.language;
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
             ui.add_space(14.0);
             ui.horizontal(|ui| {
                 icons::show(ui, Icon::Globe, 15.0, pal.dim);
-                egui::ComboBox::from_id_salt("lang-quick")
-                    .width(ui.available_width())
-                    .selected_text(lang.native_name())
-                    .show_ui(ui, |ui| {
-                        for l in Lang::ALL {
-                            ui.selectable_value(&mut lang, l, l.native_name());
-                        }
-                    });
+                let width = ui.available_width();
+                w::language_combo(ui, "lang-quick", width, &mut self.settings);
             });
             ui.add_space(6.0);
             let rows: [(&str, Option<bool>, String); 3] = match &tools {
@@ -1280,7 +1300,6 @@ impl App {
             let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
             ui.painter().rect_filled(line, CornerRadius::ZERO, pal.border);
         });
-        self.settings.language = lang;
     }
 
     fn toasts_overlay(&mut self, ctx: &egui::Context, lift: f32) {

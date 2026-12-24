@@ -495,6 +495,8 @@ impl AntiBot {
 #[serde(default)]
 pub struct Settings {
     pub language: Lang,
+    // Follow the system language. None only in settings written before 1.3.0, see `resolve_language`
+    pub language_auto: Option<bool>,
     pub appearance: Appearance,
     pub output_dir: PathBuf,
     pub max_parallel: u8,
@@ -516,6 +518,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             language: Lang::detect_system(),
+            language_auto: None,
             appearance: Appearance::default(),
             output_dir: default_output_dir(),
             max_parallel: 2,
@@ -544,8 +547,27 @@ pub fn default_output_dir() -> PathBuf {
 impl Settings {
     pub fn load(storage: Option<&dyn eframe::Storage>) -> Self {
         let mut s: Settings = storage.and_then(|st| eframe::get_value(st, STORAGE_KEY)).unwrap_or_default();
+        s.resolve_language(Lang::detect_system());
         s.sanitize();
         s
+    }
+
+    // Older versions detected the language once and then stored it like a manual choice. It counts as
+    // detected if it is the system language, or English because the system language was missing then.
+    fn resolve_language(&mut self, system: Lang) {
+        let known_before = matches!(system, Lang::En | Lang::De | Lang::Es | Lang::Fr | Lang::Ru);
+        let auto = *self
+            .language_auto
+            .get_or_insert(self.language == system || (self.language == Lang::En && !known_before));
+        if auto {
+            self.language = system;
+        }
+    }
+
+    // None follows the system language
+    pub fn set_language(&mut self, choice: Option<Lang>) {
+        self.language_auto = Some(choice.is_none());
+        self.language = choice.unwrap_or_else(Lang::detect_system);
     }
 
     pub fn sanitize(&mut self) {
@@ -578,6 +600,26 @@ pub fn validate_proxy(input: &str) -> Result<Option<String>, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn language_follows_the_system_unless_chosen() {
+        let resolve = |language, language_auto, system| {
+            let mut s = Settings {
+                language,
+                language_auto,
+                ..Default::default()
+            };
+            s.resolve_language(system);
+            (s.language, s.language_auto)
+        };
+        // Saved by 1.2.0 or older
+        assert_eq!(resolve(Lang::De, None, Lang::De), (Lang::De, Some(true)));
+        assert_eq!(resolve(Lang::En, None, Lang::Pl), (Lang::Pl, Some(true)));
+        assert_eq!(resolve(Lang::En, None, Lang::De), (Lang::En, Some(false)));
+        // Saved by this version
+        assert_eq!(resolve(Lang::De, Some(true), Lang::Fr), (Lang::Fr, Some(true)));
+        assert_eq!(resolve(Lang::Tr, Some(false), Lang::De), (Lang::Tr, Some(false)));
+    }
 
     #[test]
     fn proxy_validation() {

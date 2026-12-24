@@ -1,7 +1,8 @@
 // Self-updater: finds the latest Ferrocut release on GitHub, downloads the build for this system,
 // verifies it against the SHA-256 GitHub publishes for every release asset, checks that it starts,
 // and swaps it in for the running executable. The old file is kept as `<exe>.old` until the new
-// version has started, so a failed swap can always be rolled back.
+// version has started, so a failed swap can always be rolled back. The program is always called
+// ferrocut.exe afterwards, even if it was started as "ferrocut-1.2.0-windows-x64.exe".
 
 use crate::installer::{self, Stage};
 use serde::Deserialize;
@@ -259,6 +260,95 @@ fn resolve_sha(asset: &Asset, proxy: Option<&str>) -> Result<String, Fail> {
     from_list.or_else(single).ok_or(Fail::NoChecksum)
 }
 
+const PROGRAM_NAME: &str = if cfg!(windows) { "ferrocut.exe" } else { "ferrocut" };
+
+// Windows keeps reporting the name a process was started under, so a rename is remembered here
+static RENAMED_TO: OnceLock<PathBuf> = OnceLock::new();
+
+fn program_path() -> std::io::Result<PathBuf> {
+    match RENAMED_TO.get() {
+        Some(p) => Ok(p.clone()),
+        None => std::env::current_exe(),
+    }
+}
+
+// Where the program lives after an update: release names such as "ferrocut-1.2.0-windows-x64.exe" or
+// "ferrocut (1).exe" become ferrocut.exe. A name the user made up is kept.
+fn final_path(exe: &Path) -> PathBuf {
+    let name = exe
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let ours = name.starts_with("ferrocut") && (!cfg!(windows) || name.ends_with(".exe"));
+    let target = exe.with_file_name(PROGRAM_NAME);
+    if ours && name != PROGRAM_NAME && !target.is_dir() {
+        target
+    } else {
+        exe.to_path_buf()
+    }
+}
+
+// Moves a file out of the way. Another running instance may still hold an earlier ".old" file.
+fn move_aside(path: &Path) -> Result<PathBuf, String> {
+    let base = old_path(path);
+    let old = (0..10)
+        .map(|n| {
+            if n == 0 {
+                return base.clone();
+            }
+            let mut s = base.as_os_str().to_owned();
+            s.push(n.to_string());
+            PathBuf::from(s)
+        })
+        .find(|p| !p.exists() || fs::remove_file(p).is_ok())
+        .ok_or_else(|| format!("{}: in use", base.display()))?;
+    installer::replace_file(path, &old)?;
+    Ok(old)
+}
+
+// Puts `new` in place of the program at `exe` and returns the final path. Everything that was in the
+// way is restored if any step fails.
+fn swap_in(new: &Path, exe: &Path) -> Result<PathBuf, String> {
+    let target = final_path(exe);
+    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let result = (|| {
+        // A running program can be renamed but not overwritten, so the old one moves aside first
+        if new != exe {
+            moved.push((exe.to_path_buf(), move_aside(exe)?));
+        }
+        // An older copy that is already called ferrocut.exe is replaced as well
+        if target != exe && target.exists() {
+            moved.push((target.clone(), move_aside(&target)?));
+        }
+        installer::replace_file(new, &target)
+    })();
+    match result {
+        Ok(()) => {
+            // Works right away unless the file is running; the next start removes the rest
+            for (_, old) in &moved {
+                let _ = fs::remove_file(old);
+            }
+            Ok(target)
+        }
+        Err(e) => {
+            for (path, old) in moved.iter().rev() {
+                let _ = installer::replace_file(old, path);
+            }
+            Err(e)
+        }
+    }
+}
+
+// Updaters up to 1.2.1 keep the versioned file name, so the new version corrects it on its first start
+fn adopt_program_name() {
+    let Ok(exe) = std::env::current_exe() else { return };
+    if final_path(&exe) != exe
+        && let Ok(path) = swap_in(&exe, &exe)
+    {
+        let _ = RENAMED_TO.set(path);
+    }
+}
+
 fn old_path(exe: &Path) -> PathBuf {
     let mut name = exe.file_name().map(|n| n.to_os_string()).unwrap_or_default();
     name.push(".old");
@@ -288,7 +378,7 @@ pub fn install(rel: &Release, proxy: Option<&str>, cancel: &AtomicBool, progress
     let asset = rel.asset.as_ref().ok_or(Fail::NoBuild)?;
     progress(Stage::Resolving);
     let sha = resolve_sha(asset, proxy)?;
-    let exe = std::env::current_exe().map_err(|e| Fail::Other(e.to_string()))?;
+    let exe = program_path().map_err(|e| Fail::Other(e.to_string()))?;
     let dir = exe.parent().ok_or_else(|| Fail::Other("no program folder".into()))?.to_path_buf();
     let staged = dir.join(staging_name());
     let _ = fs::remove_file(&staged);
@@ -310,16 +400,7 @@ pub fn install(rel: &Release, proxy: Option<&str>, cancel: &AtomicBool, progress
         if cancel.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(Fail::Cancelled);
         }
-        // A running program can be renamed but not overwritten, so the old one moves aside first
-        let old = old_path(&exe);
-        let _ = fs::remove_file(&old);
-        installer::replace_file(&exe, &old).map_err(Fail::Other)?;
-        if let Err(e) = installer::replace_file(&staged, &exe) {
-            // Roll back so the user keeps a working program
-            let _ = installer::replace_file(&old, &exe);
-            return Err(Fail::Other(e));
-        }
-        Ok(exe.clone())
+        swap_in(&staged, &exe).map_err(Fail::Other)
     })();
     if result.is_err() {
         let _ = fs::remove_file(&staged);
@@ -393,30 +474,31 @@ pub fn handle_startup_args() -> bool {
         // Let the old version finish saving its settings before this one reads them
         wait_for_exit(pid, Duration::from_secs(15));
         updated = true;
+        adopt_program_name();
     }
     let _ = JUST_UPDATED.set(updated);
-    cleanup_leftovers();
+    // In the background, because a virus scanner can hold the old file for a while
+    let _ = std::thread::Builder::new()
+        .name("ferrocut-leftovers".into())
+        .spawn(cleanup_leftovers);
     true
 }
 
 // Removes the previous version and interrupted downloads; only our own file names are touched
 fn cleanup_leftovers() {
-    let Ok(exe) = std::env::current_exe() else { return };
-    let old = old_path(&exe);
-    for attempt in 0..10 {
-        if !old.exists() || fs::remove_file(&old).is_ok() {
-            break;
-        }
-        if attempt < 9 {
-            std::thread::sleep(Duration::from_millis(200));
-        }
-    }
+    let Ok(exe) = program_path() else { return };
+    let own_old = old_path(&exe);
+    let mut old_files: Vec<PathBuf> = Vec::new();
     let Some(dir) = exe.parent() else { return };
     let Ok(entries) = fs::read_dir(dir) else { return };
     let own = staging_name();
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         let is_file = e.file_type().is_ok_and(|t| t.is_file());
+        if is_file && (e.path() == own_old || is_old_program(&name)) {
+            old_files.push(e.path());
+            continue;
+        }
         // Another running instance may be mid-download, so only stale files are removed
         let stale = e
             .metadata()
@@ -428,6 +510,22 @@ fn cleanup_leftovers() {
             let _ = fs::remove_file(e.path());
         }
     }
+    for attempt in 0..60 {
+        old_files.retain(|p| p.exists() && fs::remove_file(p).is_err());
+        if old_files.is_empty() {
+            break;
+        }
+        if attempt < 59 {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+}
+
+// Matches what `move_aside` leaves behind: "ferrocut….exe.old", optionally with a digit
+fn is_old_program(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let suffix = if cfg!(windows) { ".exe.old" } else { ".old" };
+    name.starts_with("ferrocut") && name.strip_suffix(|c: char| c.is_ascii_digit()).unwrap_or(&name).ends_with(suffix)
 }
 
 #[cfg(test)]
@@ -452,6 +550,50 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn update_always_ends_up_as_ferrocut_exe() {
+        let dir = std::env::temp_dir().join(format!("ferrocut-swap-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let files = || {
+            let mut v: Vec<String> = fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            v.sort();
+            v
+        };
+        let staged = dir.join(".ferrocut-update-1.exe");
+        for start in ["ferrocut.exe", "ferrocut-1.2.0-windows-x64.exe", "ferrocut (1).exe"] {
+            // An older ferrocut.exe next to a versioned one must go, too
+            fs::write(dir.join("ferrocut.exe"), "older").unwrap();
+            fs::write(dir.join(start), "old").unwrap();
+            fs::write(&staged, "new").unwrap();
+            assert_eq!(swap_in(&staged, &dir.join(start)), Ok(dir.join("ferrocut.exe")));
+            assert_eq!(files(), ["ferrocut.exe"], "started as {start}");
+            assert_eq!(fs::read_to_string(dir.join("ferrocut.exe")).unwrap(), "new");
+        }
+        // First start after an update by 1.2.1 or older: the program renames itself
+        let versioned = dir.join("ferrocut-1.2.0-windows-x64.exe");
+        fs::write(&versioned, "newest").unwrap();
+        assert_eq!(swap_in(&versioned, &versioned), Ok(dir.join("ferrocut.exe")));
+        assert_eq!(files(), ["ferrocut.exe"]);
+        assert_eq!(fs::read_to_string(dir.join("ferrocut.exe")).unwrap(), "newest");
+        // A name chosen by the user stays
+        assert_eq!(final_path(&dir.join("cutter.exe")), dir.join("cutter.exe"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_own_leftovers_are_removed() {
+        let ext = if cfg!(windows) { ".exe" } else { "" };
+        assert!(is_old_program(&format!("ferrocut{ext}.old")));
+        assert!(is_old_program(&format!("Ferrocut-1.2.0-windows-x64{ext}.old3")));
+        assert!(!is_old_program(&format!("ferrocut{ext}")));
+        assert!(!is_old_program(&format!("other{ext}.old")));
     }
 
     fn dl(name: &str) -> String {
